@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
@@ -35,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -64,9 +68,12 @@ fun SongActionBottomSheet(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onManageGenres: () -> Unit,
     onManageTags: () -> Unit,
     onShowDetails: () -> Unit,
-    onDeleteFromLibrary: () -> Unit
+    onDeleteFromLibrary: () -> Unit,
+    extraPlaylistActionLabel: String? = null,
+    onExtraPlaylistAction: (() -> Unit)? = null
 ) {
     val tokens = LocalPersonalThemeTokens.current
     ModalBottomSheet(
@@ -108,15 +115,37 @@ fun SongActionBottomSheet(
                 leadingContent = { Icon(Icons.Default.PlaylistAdd, contentDescription = null) },
                 modifier = Modifier.clickable { onDismiss(); onAddToPlaylist() }
             )
+            if (extraPlaylistActionLabel != null && onExtraPlaylistAction != null) {
+                ListItem(
+                    headlineContent = { Text(extraPlaylistActionLabel) },
+                    leadingContent = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    modifier = Modifier.clickable { onDismiss(); onExtraPlaylistAction() }
+                )
+            }
+            ListItem(
+                headlineContent = { Text("Genres (${song.genres.size})") },
+                supportingContent = {
+                    Text(
+                        if (song.genres.isEmpty()) "None assigned" else song.genres.joinToString(", ") { it.name },
+                        maxLines = 1
+                    )
+                },
+                leadingContent = { Icon(Icons.Default.Category, contentDescription = null) },
+                modifier = Modifier
+                    .clickable { onDismiss(); onManageGenres() }
+                    .testTag("sheet_manage_genres_btn")
+            )
             ListItem(
                 headlineContent = { Text("Hashtags (${song.tags.size})") },
                 leadingContent = { Icon(Icons.Default.Tag, contentDescription = null) },
                 modifier = Modifier.clickable { onDismiss(); onManageTags() }
             )
             ListItem(
-                headlineContent = { Text("File & Metadata Info") },
+                headlineContent = { Text("Song Details & Metadata") },
                 leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
-                modifier = Modifier.clickable { onDismiss(); onShowDetails() }
+                modifier = Modifier
+                    .clickable { onDismiss(); onShowDetails() }
+                    .testTag("sheet_song_details_btn")
             )
             ListItem(
                 headlineContent = {
@@ -392,28 +421,174 @@ fun CreatePlaylistDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SongDetailsDialog(song: Song, onDismiss: () -> Unit) {
+fun SongDetailsDialog(
+    song: Song,
+    onEditGenres: (() -> Unit)? = null,
+    onSaveMetadata: ((title: String, artist: String, albumArtist: String, album: String, year: Int) -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var isEditing by remember(song.id) { mutableStateOf(false) }
+    var editTitle by remember(song.id, song.title) { mutableStateOf(song.title) }
+    var editArtist by remember(song.id, song.artist) { mutableStateOf(song.artist) }
+    var editAlbumArtist by remember(song.id, song.albumArtist) { mutableStateOf(song.albumArtist) }
+    var editAlbum by remember(song.id, song.album) { mutableStateOf(song.album) }
+    var editYear by remember(song.id, song.year) { mutableStateOf(if (song.year > 0) song.year.toString() else "") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Track Metadata") },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Song Details")
+                if (onSaveMetadata != null && !isEditing) {
+                    TextButton(onClick = { isEditing = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit Info")
+                    }
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailRow("Title", song.title)
-                DetailRow("Artist", song.artist)
-                DetailRow("Album", song.album)
-                DetailRow("Genre", song.genre)
-                if (song.year > 0) DetailRow("Year", song.year.toString())
-                DetailRow("Format", song.audioFormat)
-                DetailRow("Duration", FormatUtils.formatDuration(song.durationMs))
-                DetailRow("File Size", FormatUtils.formatFileSize(song.fileSizeBytes))
-                DetailRow("File Name", song.fileName)
-                DetailRow("Source", song.sourceType)
-                DetailRow("Status", if (song.isAvailable) "Available on device" else "Unavailable (missing)")
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isEditing && onSaveMetadata != null) {
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editArtist,
+                        onValueChange = { editArtist = it },
+                        label = { Text("Artist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editAlbumArtist,
+                        onValueChange = { editAlbumArtist = it },
+                        label = { Text("Album Artist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editAlbum,
+                        onValueChange = { editAlbum = it },
+                        label = { Text("Album") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editYear,
+                        onValueChange = { editYear = it.filter { ch -> ch.isDigit() }.take(4) },
+                        label = { Text("Year") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    DetailRow("Title", song.title)
+                    DetailRow("Artist", song.artist)
+                    DetailRow("Album", song.album)
+                    if (song.year > 0) DetailRow("Year", song.year.toString())
+                    DetailRow("Format", song.audioFormat)
+                    DetailRow("Duration", FormatUtils.formatDuration(song.durationMs))
+                    DetailRow("File Size", FormatUtils.formatFileSize(song.fileSizeBytes))
+                    DetailRow("File Name", song.fileName)
+                    DetailRow("Source", song.sourceType)
+                    DetailRow("Status", if (song.isAvailable) "Available on device" else "Unavailable (missing)")
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Genres (${song.genres.size})", style = MaterialTheme.typography.labelLarge)
+                        if (onEditGenres != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onEditGenres()
+                                },
+                                shape = tokens.pillShape,
+                                modifier = Modifier.testTag("details_edit_genres_btn")
+                            ) {
+                                Text(if (song.genres.isEmpty()) "Add Genres" else "Edit Genres")
+                            }
+                        }
+                    }
+                    if (song.genres.isEmpty()) {
+                        Text(
+                            text = "No genres assigned",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            song.genres.forEach { genre ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(tokens.pillShape)
+                                        .background(Color(genre.colorHex.toInt()).copy(alpha = 0.2f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(genre.name, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    if (song.tags.isNotEmpty()) {
+                        Text("Personal Hashtags", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            song.tags.forEach { tag ->
+                                Text(
+                                    text = "#${tag.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.accent
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            if (isEditing && onSaveMetadata != null) {
+                Button(
+                    onClick = {
+                        onSaveMetadata(
+                            editTitle,
+                            editArtist,
+                            editAlbumArtist,
+                            editAlbum,
+                            editYear.toIntOrNull() ?: 0
+                        )
+                        isEditing = false
+                    }
+                ) { Text("Save") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
+        dismissButton = {
+            if (isEditing) {
+                TextButton(onClick = { isEditing = false }) { Text("Cancel") }
+            }
         }
     )
 }

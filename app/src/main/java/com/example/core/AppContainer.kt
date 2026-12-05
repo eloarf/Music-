@@ -7,6 +7,7 @@ import com.example.backup.BackupManager
 import com.example.data.database.AppDatabase
 import com.example.data.metadata.AudioMetadataReader
 import com.example.data.repository.AnalyticsRepository
+import com.example.data.repository.GenreRepository
 import com.example.data.repository.MusicRepository
 import com.example.data.repository.PlaylistRepository
 import com.example.data.repository.SettingsRepository
@@ -20,10 +21,21 @@ class AppContainer(context: Context) {
     val musicRepository: MusicRepository = MusicRepository(database.songDao())
     val playlistRepository: PlaylistRepository = PlaylistRepository(database.playlistDao(), database.songDao())
     val tagRepository: TagRepository = TagRepository(database.tagDao())
-    val analyticsRepository: AnalyticsRepository = AnalyticsRepository(database.listeningDao(), database.songDao())
+    val genreRepository: GenreRepository = GenreRepository(database.genreDao(), database.songDao())
+    val analyticsRepository: AnalyticsRepository = AnalyticsRepository(
+        listeningDao = database.listeningDao(),
+        songDao = database.songDao(),
+        genreDao = database.genreDao()
+    )
 
     val metadataReader: AudioMetadataReader = AudioMetadataReader(context)
-    val scanner: MusicLibraryScanner = MusicLibraryScanner(context, database.songDao(), metadataReader)
+    val scanner: MusicLibraryScanner = MusicLibraryScanner(
+        context = context,
+        songDao = database.songDao(),
+        metadataReader = metadataReader,
+        genreRepository = genreRepository,
+        settingsRepository = settingsRepository
+    )
 
     val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(analyticsRepository, settingsRepository)
     val playbackController: PlaybackController = PlaybackController(
@@ -36,7 +48,8 @@ class AppContainer(context: Context) {
     val wrappedReportGenerator: WrappedReportGenerator = WrappedReportGenerator(
         listeningDao = database.listeningDao(),
         songDao = database.songDao(),
-        tagDao = database.tagDao()
+        tagDao = database.tagDao(),
+        genreDao = database.genreDao()
     )
 
     val backupManager: BackupManager = BackupManager(

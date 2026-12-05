@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.SongEntity
@@ -16,7 +17,6 @@ data class Song(
     val album: String,
     val trackNumber: Int,
     val durationMs: Long,
-    val genre: String,
     val year: Int,
     val artworkPath: String?,
     val fileSizeBytes: Long,
@@ -26,10 +26,16 @@ data class Song(
     val contentHash: String?,
     val isAvailable: Boolean,
     val sourceType: String,
-    val tags: List<TagEntity> = emptyList()
+    val genresEditedByUser: Boolean = false,
+    val metadataEditedByUser: Boolean = false,
+    val tags: List<TagEntity> = emptyList(),
+    val genres: List<GenreEntity> = emptyList()
 )
 
-fun SongEntity.toDomain(tags: List<TagEntity> = emptyList()): Song = Song(
+fun SongEntity.toDomain(
+    tags: List<TagEntity> = emptyList(),
+    genres: List<GenreEntity> = emptyList()
+): Song = Song(
     id = id,
     audioUri = audioUri,
     fileName = fileName,
@@ -39,7 +45,6 @@ fun SongEntity.toDomain(tags: List<TagEntity> = emptyList()): Song = Song(
     album = album,
     trackNumber = trackNumber,
     durationMs = durationMs,
-    genre = genre,
     year = year,
     artworkPath = artworkPath,
     fileSizeBytes = fileSizeBytes,
@@ -49,7 +54,10 @@ fun SongEntity.toDomain(tags: List<TagEntity> = emptyList()): Song = Song(
     contentHash = contentHash,
     isAvailable = isAvailable,
     sourceType = sourceType,
-    tags = tags
+    genresEditedByUser = genresEditedByUser,
+    metadataEditedByUser = metadataEditedByUser,
+    tags = tags,
+    genres = genres
 )
 
 data class PlaylistModel(
@@ -94,7 +102,40 @@ data class UserSettings(
     val autoScanOnLaunch: Boolean = true,
     val showUnavailableTracks: Boolean = true,
     val qualifiedPlayMinSeconds: Int = 30,
-    val trackListeningHistory: Boolean = true
+    val trackListeningHistory: Boolean = true,
+    val safFolderUris: Set<String> = emptySet()
+)
+
+data class GenreAnalyticsStat(
+    val name: String,
+    val colorHex: Long,
+    val totalMs: Long,
+    val percentage: Double,
+    val playCount: Int,
+    val attributedSessions: Double,
+    val uniqueSongCount: Int,
+    val isUnclassified: Boolean = false
+)
+
+data class GenreTrendPoint(
+    val bucketKey: String,
+    val label: String,
+    val totalMs: Long,
+    val percentage: Double
+)
+
+data class GenreTrendSeries(
+    val genreName: String,
+    val colorHex: Long,
+    val isUnclassified: Boolean = false,
+    val points: List<GenreTrendPoint>
+)
+
+data class GenrePeriodDistribution(
+    val periodKey: String,
+    val periodLabel: String,
+    val totalMs: Long,
+    val breakdown: List<GenreAnalyticsStat>
 )
 
 data class ListeningStatsSummary(
@@ -109,6 +150,11 @@ data class ListeningStatsSummary(
     val topSongs: List<TopEntityStat> = emptyList(),
     val topArtists: List<TopEntityStat> = emptyList(),
     val topGenres: List<TopEntityStat> = emptyList(),
+    val genreBreakdown: List<GenreAnalyticsStat> = emptyList(),
+    val genreTrendLabels: List<String> = emptyList(),
+    val genreTrends: List<GenreTrendSeries> = emptyList(),
+    val monthlyGenreDistributions: List<GenrePeriodDistribution> = emptyList(),
+    val yearlyGenreDistributions: List<GenrePeriodDistribution> = emptyList(),
     val dailyBars: List<DailyStatPoint> = emptyList(),
     val recentSessions: List<ListeningSessionEntity> = emptyList()
 )

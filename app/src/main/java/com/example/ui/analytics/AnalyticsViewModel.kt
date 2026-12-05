@@ -6,7 +6,6 @@ import com.example.analytics.WrappedPeriod
 import com.example.analytics.WrappedReport
 import com.example.core.AppContainer
 import com.example.data.model.ListeningStatsSummary
-import com.example.data.model.toDomain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,10 +58,9 @@ class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun playSongById(songId: Long) {
         viewModelScope.launch {
-            val entity = container.musicRepository.getSongById(songId) ?: return@launch
-            if (!entity.isAvailable) return@launch
-            val domain = entity.toDomain()
-            container.playbackController.playSongs(listOf(domain), 0, "STATS_TOP")
+            val song = container.musicRepository.getSongWithRelationsById(songId) ?: return@launch
+            if (!song.isAvailable) return@launch
+            container.playbackController.playSongs(listOf(song), 0, "STATS_TOP")
         }
     }
 }

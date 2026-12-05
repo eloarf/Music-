@@ -25,7 +25,6 @@ data class SongEntity(
     val album: String,
     val trackNumber: Int,
     val durationMs: Long,
-    val genre: String,
     val year: Int,
     val artworkPath: String? = null,
     val fileSizeBytes: Long,
@@ -34,5 +33,7 @@ data class SongEntity(
     val audioFormat: String,
     val contentHash: String? = null,
     val isAvailable: Boolean = true,
-    val sourceType: String = "MEDIASTORE"
+    val sourceType: String = "MEDIASTORE",
+    val genresEditedByUser: Boolean = false,
+    val metadataEditedByUser: Boolean = false
 )

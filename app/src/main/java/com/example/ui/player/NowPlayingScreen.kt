@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
@@ -78,12 +80,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.RepeatModePref
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
 import com.example.themes.NowPlayingStyle
+import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.TagPickerDialog
@@ -94,6 +98,7 @@ import com.example.ui.theme.LocalPersonalThemeTokens
 fun NowPlayingScreen(
     playbackState: PlaybackUiState,
     allTags: List<TagEntity>,
+    allGenres: List<GenreEntity>,
     manualPlaylists: List<PlaylistModel>,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -108,6 +113,9 @@ fun NowPlayingScreen(
     onJumpToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onToggleTag: (Long, String) -> Unit,
+    onSaveSongGenres: (Long, List<String>) -> Unit,
+    onRemoveSongGenre: (Long, Long) -> Unit,
+    onCreateCustomGenre: (String, Long) -> Unit,
     onAddToPlaylist: (Long, Long) -> Unit,
     onCreatePlaylistAndAdd: (String, Long) -> Unit
 ) {
@@ -118,6 +126,7 @@ fun NowPlayingScreen(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
+    var showGenreDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
 
     val bgBrush = Brush.verticalGradient(
@@ -249,6 +258,12 @@ fun NowPlayingScreen(
                     )
                 }
                 IconButton(
+                    onClick = { showGenreDialog = true },
+                    modifier = Modifier.testTag("now_playing_genre_btn")
+                ) {
+                    Icon(Icons.Default.Category, contentDescription = "Manage genres", tint = tokens.primary)
+                }
+                IconButton(
                     onClick = { showTagDialog = true },
                     modifier = Modifier.testTag("now_playing_tag_btn")
                 ) {
@@ -262,18 +277,55 @@ fun NowPlayingScreen(
                 }
             }
 
-            if (song.tags.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    song.tags.forEach { tag ->
-                        Box(
-                            modifier = Modifier
-                                .clip(tokens.pillShape)
-                                .background(Color(tag.colorHex.toInt()).copy(alpha = 0.2f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text("#${tag.name}", style = MaterialTheme.typography.labelSmall)
-                        }
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                song.genres.forEach { genre ->
+                    Row(
+                        modifier = Modifier
+                            .clip(tokens.pillShape)
+                            .border(1.dp, Color(genre.colorHex.toInt()).copy(alpha = 0.7f), tokens.pillShape)
+                            .clickable { onRemoveSongGenre(song.id, genre.id) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(genre.name, style = MaterialTheme.typography.labelSmall)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Remove ${genre.name}",
+                            modifier = Modifier.size(12.dp),
+                            tint = tokens.mutedText
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(tokens.pillShape)
+                        .background(tokens.surfaceVariant)
+                        .clickable { showGenreDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("now_playing_add_genre_chip"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(12.dp), tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        if (song.genres.isEmpty()) "Add Genres" else "Edit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.primary
+                    )
+                }
+                song.tags.forEach { tag ->
+                    Box(
+                        modifier = Modifier
+                            .clip(tokens.pillShape)
+                            .background(Color(tag.colorHex.toInt()).copy(alpha = 0.2f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text("#${tag.name}", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -577,6 +629,18 @@ fun NowPlayingScreen(
         )
     }
 
+    if (showGenreDialog && song != null) {
+        AddGenresDialog(
+            title = "Add Genres",
+            subtitle = "${song.title} · ${song.artist}",
+            initialSelectedGenres = song.genres,
+            allExistingGenres = allGenres,
+            onCreateCustomGenre = onCreateCustomGenre,
+            onSave = { names, _ -> onSaveSongGenres(song.id, names) },
+            onDismiss = { showGenreDialog = false }
+        )
+    }
+
     if (showTagDialog && song != null) {
         TagPickerDialog(
             song = song,
@@ -834,7 +898,7 @@ private fun BrutalistPosterVisualizer(song: Song, isPlaying: Boolean) {
                     color = tokens.accent
                 )
                 Text(
-                    text = if (song.year > 0) "${song.year}" else song.genre,
+                    text = if (song.year > 0) "${song.year}" else song.genres.firstOrNull()?.name ?: song.audioFormat,
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText,
                     maxLines = 2

@@ -10,6 +10,8 @@ import android.provider.MediaStore
 import com.example.data.database.dao.SongDao
 import com.example.data.database.entity.SongEntity
 import com.example.data.metadata.AudioMetadataReader
+import com.example.data.repository.GenreRepository
+import com.example.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,7 +25,9 @@ data class ScanSummary(
 class MusicLibraryScanner(
     private val context: Context,
     private val songDao: SongDao,
-    private val metadataReader: AudioMetadataReader
+    private val metadataReader: AudioMetadataReader,
+    private val genreRepository: GenreRepository,
+    private val settingsRepository: SettingsRepository
 ) {
     suspend fun scanMediaStore(minDurationSec: Int): ScanSummary = withContext(Dispatchers.IO) {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -119,7 +123,7 @@ class MusicLibraryScanner(
                 }
 
                 if (existing == null) {
-                    songDao.insertSong(
+                    val insertedId = songDao.insertSong(
                         SongEntity(
                             audioUri = uriStr,
                             fileName = extracted.fileName,
@@ -129,7 +133,6 @@ class MusicLibraryScanner(
                             album = extracted.album,
                             trackNumber = if (extracted.trackNumber > 0) extracted.trackNumber else rawTrack % 1000,
                             durationMs = extracted.durationMs.coerceAtLeast(rawDur),
-                            genre = extracted.genre,
                             year = extracted.year,
                             artworkPath = albumArtFallback,
                             fileSizeBytes = extracted.fileSizeBytes,
@@ -137,22 +140,40 @@ class MusicLibraryScanner(
                             lastModified = lastMod,
                             audioFormat = extracted.audioFormat,
                             isAvailable = true,
-                            sourceType = "MEDIASTORE"
+                            sourceType = "MEDIASTORE",
+                            genresEditedByUser = false,
+                            metadataEditedByUser = false
                         )
                     )
+                    if (insertedId > 0L) {
+                        genreRepository.attachEmbeddedGenresIfUnedited(insertedId, extracted.genres)
+                        genreRepository.applyAlbumDefaultsToSongIfUnset(insertedId, extracted.album)
+                    }
                     added++
                 } else {
+                    // Never overwrite user-edited metadata or user-assigned genres during rescans
                     songDao.updateSong(
                         existing.copy(
                             fileName = extracted.fileName,
-                            title = extracted.title,
-                            artist = extracted.artist,
-                            albumArtist = extracted.albumArtist,
-                            album = extracted.album,
-                            trackNumber = if (extracted.trackNumber > 0) extracted.trackNumber else existing.trackNumber,
+                            title = if (existing.metadataEditedByUser) existing.title else extracted.title,
+                            artist = if (existing.metadataEditedByUser) existing.artist else extracted.artist,
+                            albumArtist = if (existing.metadataEditedByUser) existing.albumArtist else extracted.albumArtist,
+                            album = if (existing.metadataEditedByUser) existing.album else extracted.album,
+                            trackNumber = if (existing.metadataEditedByUser) {
+                                existing.trackNumber
+                            } else if (extracted.trackNumber > 0) {
+                                extracted.trackNumber
+                            } else {
+                                existing.trackNumber
+                            },
                             durationMs = extracted.durationMs.coerceAtLeast(rawDur),
-                            genre = extracted.genre,
-                            year = if (extracted.year > 0) extracted.year else existing.year,
+                            year = if (existing.metadataEditedByUser) {
+                                existing.year
+                            } else if (extracted.year > 0) {
+                                extracted.year
+                            } else {
+                                existing.year
+                            },
                             artworkPath = albumArtFallback ?: existing.artworkPath,
                             fileSizeBytes = extracted.fileSizeBytes,
                             lastModified = lastMod,
@@ -160,6 +181,9 @@ class MusicLibraryScanner(
                             isAvailable = true
                         )
                     )
+                    if (!existing.genresEditedByUser) {
+                        genreRepository.attachEmbeddedGenresIfUnedited(existing.id, extracted.genres)
+                    }
                     updated++
                 }
             }
@@ -169,7 +193,6 @@ class MusicLibraryScanner(
         if (presentUris.isEmpty()) {
             songDao.markAllMediaStoreSongsUnavailable()
         } else {
-            // Avoid SQLite bind limit (>999) by checking in Kotlin
             val existingMediaStore = songDao.getAllSongsOnce().filter { it.sourceType == "MEDIASTORE" }
             val presentSet = presentUris.toHashSet()
             existingMediaStore.forEach { song ->
@@ -179,7 +202,8 @@ class MusicLibraryScanner(
             }
         }
 
-        // Also verify SAF-imported files availability
+        // Rescan persisted SAF folders & verify SAF-imported files availability
+        rescanPersistedSafFolders()
         reconcileSafSongs()
 
         val allSongs = songDao.getAllSongsOnce()
@@ -220,6 +244,26 @@ class MusicLibraryScanner(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
+        settingsRepository.addSafFolderUri(treeUri.toString())
+
+        val (added, updated) = scanSafTree(treeUri)
+        val allSongs = songDao.getAllSongsOnce()
+        ScanSummary(
+            addedCount = added,
+            updatedCount = updated,
+            unavailableCount = allSongs.count { !it.isAvailable },
+            totalAvailableCount = allSongs.count { it.isAvailable }
+        )
+    }
+
+    private suspend fun rescanPersistedSafFolders() {
+        val persistedUris = settingsRepository.getSettingsOnce().safFolderUris
+        persistedUris.forEach { raw ->
+            runCatching { scanSafTree(Uri.parse(raw)) }
+        }
+    }
+
+    private suspend fun scanSafTree(treeUri: Uri): Pair<Int, Int> {
         val docId = DocumentsContract.getTreeDocumentId(treeUri)
         val audioUris = mutableListOf<Uri>()
         collectAudioUrisFromTree(treeUri, docId, audioUris)
@@ -230,13 +274,7 @@ class MusicLibraryScanner(
             val result = upsertSafUri(uri)
             if (result == UpsertResult.ADDED) added++ else if (result == UpsertResult.UPDATED) updated++
         }
-        val allSongs = songDao.getAllSongsOnce()
-        ScanSummary(
-            addedCount = added,
-            updatedCount = updated,
-            unavailableCount = allSongs.count { !it.isAvailable },
-            totalAvailableCount = allSongs.count { it.isAvailable }
-        )
+        return added to updated
     }
 
     suspend fun reconcileSafSongs(): Int = withContext(Dispatchers.IO) {
@@ -292,7 +330,7 @@ class MusicLibraryScanner(
         val extracted = metadataReader.extractMetadata(uri)
         val now = System.currentTimeMillis()
         return if (existing == null) {
-            songDao.insertSong(
+            val insertedId = songDao.insertSong(
                 SongEntity(
                     audioUri = uriStr,
                     fileName = extracted.fileName,
@@ -302,7 +340,6 @@ class MusicLibraryScanner(
                     album = extracted.album,
                     trackNumber = extracted.trackNumber,
                     durationMs = extracted.durationMs,
-                    genre = extracted.genre,
                     year = extracted.year,
                     artworkPath = extracted.artworkPath,
                     fileSizeBytes = extracted.fileSizeBytes,
@@ -310,22 +347,34 @@ class MusicLibraryScanner(
                     lastModified = now,
                     audioFormat = extracted.audioFormat,
                     isAvailable = true,
-                    sourceType = "SAF"
+                    sourceType = "SAF",
+                    genresEditedByUser = false,
+                    metadataEditedByUser = false
                 )
             )
+            if (insertedId > 0L) {
+                genreRepository.attachEmbeddedGenresIfUnedited(insertedId, extracted.genres)
+                genreRepository.applyAlbumDefaultsToSongIfUnset(insertedId, extracted.album)
+            }
             UpsertResult.ADDED
         } else {
+            // Preserve user-edited metadata and genres on SAF rescan
             songDao.updateSong(
                 existing.copy(
                     fileName = extracted.fileName,
-                    title = extracted.title,
-                    artist = extracted.artist,
-                    albumArtist = extracted.albumArtist,
-                    album = extracted.album,
-                    trackNumber = extracted.trackNumber,
-                    durationMs = extracted.durationMs,
-                    genre = extracted.genre,
-                    year = extracted.year,
+                    title = if (existing.metadataEditedByUser) existing.title else extracted.title,
+                    artist = if (existing.metadataEditedByUser) existing.artist else extracted.artist,
+                    albumArtist = if (existing.metadataEditedByUser) existing.albumArtist else extracted.albumArtist,
+                    album = if (existing.metadataEditedByUser) existing.album else extracted.album,
+                    trackNumber = if (existing.metadataEditedByUser) existing.trackNumber else extracted.trackNumber,
+                    durationMs = extracted.durationMs.coerceAtLeast(existing.durationMs),
+                    year = if (existing.metadataEditedByUser) {
+                        existing.year
+                    } else if (extracted.year > 0) {
+                        extracted.year
+                    } else {
+                        existing.year
+                    },
                     artworkPath = extracted.artworkPath ?: existing.artworkPath,
                     fileSizeBytes = extracted.fileSizeBytes,
                     lastModified = now,
@@ -333,6 +382,9 @@ class MusicLibraryScanner(
                     isAvailable = true
                 )
             )
+            if (!existing.genresEditedByUser) {
+                genreRepository.attachEmbeddedGenresIfUnedited(existing.id, extracted.genres)
+            }
             UpsertResult.UPDATED
         }
     }

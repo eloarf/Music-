@@ -1,6 +1,8 @@
 package com.example.data.repository
 
+import com.example.analytics.GenreAnalyticsCalculator
 import com.example.core.FormatUtils
+import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.PlaylistDao
 import com.example.data.database.dao.SongDao
@@ -28,18 +30,42 @@ import java.util.Locale
 
 class MusicRepository(private val songDao: SongDao) {
     fun observeAllSongs(): Flow<List<Song>> =
-        songDao.observeAllSongsWithTags().map { list ->
-            list.map { rel -> rel.song.toDomain(rel.tags) }
+        songDao.observeAllSongsWithRelations().map { list ->
+            list.map { rel -> rel.song.toDomain(rel.tags, rel.genres) }
         }
 
     fun observeAvailableSongs(): Flow<List<Song>> =
-        songDao.observeAvailableSongsWithTags().map { list ->
-            list.map { rel -> rel.song.toDomain(rel.tags) }
+        songDao.observeAvailableSongsWithRelations().map { list ->
+            list.map { rel -> rel.song.toDomain(rel.tags, rel.genres) }
         }
 
     suspend fun getSongById(id: Long): SongEntity? = songDao.getSongById(id)
 
+    suspend fun getSongWithRelationsById(id: Long): Song? =
+        songDao.getSongWithRelationsById(id)?.let { it.song.toDomain(it.tags, it.genres) }
+
     suspend fun getAllSongsOnce(): List<SongEntity> = songDao.getAllSongsOnce()
+
+    suspend fun updateSongMetadata(
+        songId: Long,
+        title: String,
+        artist: String,
+        albumArtist: String,
+        album: String,
+        year: Int
+    ) {
+        val current = songDao.getSongById(songId) ?: return
+        songDao.updateSong(
+            current.copy(
+                title = title.trim().ifEmpty { current.title },
+                artist = artist.trim().ifEmpty { "Unknown Artist" },
+                albumArtist = albumArtist.trim().ifEmpty { artist.trim().ifEmpty { "Unknown Artist" } },
+                album = album.trim().ifEmpty { "Unknown Album" },
+                year = year.coerceAtLeast(0),
+                metadataEditedByUser = true
+            )
+        )
+    }
 
     suspend fun deleteSongFromLibrary(id: Long) {
         songDao.deleteSongById(id)
@@ -56,9 +82,9 @@ class PlaylistRepository(
 ) {
     fun observePlaylists(): Flow<List<PlaylistModel>> = combine(
         playlistDao.observeAllPlaylists(),
-        songDao.observeAllSongsWithTags()
-    ) { playlists, allSongsWithTags ->
-        val songs = allSongsWithTags.map { it.song.toDomain(it.tags) }
+        songDao.observeAllSongsWithRelations()
+    ) { playlists, allSongs ->
+        val songs = allSongs.map { it.song.toDomain(it.tags, it.genres) }
         playlists.map { playlist ->
             if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
                 val matched = matchSmartSongs(playlist, songs)
@@ -68,7 +94,6 @@ class PlaylistRepository(
                     previewArtworkPath = matched.firstOrNull { it.artworkPath != null }?.artworkPath
                 )
             } else {
-                // Count resolved from flow below in detail; quick count via query or cached map
                 PlaylistModel(entity = playlist, songCount = 0)
             }
         }
@@ -76,10 +101,10 @@ class PlaylistRepository(
 
     fun observePlaylistsWithCounts(): Flow<List<PlaylistModel>> = combine(
         playlistDao.observeAllPlaylists(),
-        songDao.observeAllSongsWithTags(),
+        songDao.observeAllSongsWithRelations(),
         observeAllManualEntriesFlow()
-    ) { playlists, allSongsWithTags, manualMap ->
-        val songs = allSongsWithTags.map { it.song.toDomain(it.tags) }
+    ) { playlists, allSongs, manualMap ->
+        val songs = allSongs.map { it.song.toDomain(it.tags, it.genres) }
         val songsById = songs.associateBy { it.id }
         playlists.map { playlist ->
             if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
@@ -114,10 +139,10 @@ class PlaylistRepository(
     fun observeSongsForPlaylist(playlistId: Long): Flow<List<Song>> = combine(
         playlistDao.observePlaylistById(playlistId),
         playlistDao.observeSongsInPlaylist(playlistId),
-        songDao.observeAllSongsWithTags()
-    ) { playlist, manualSongs, allSongsWithTags ->
+        songDao.observeAllSongsWithRelations()
+    ) { playlist, manualSongs, allSongs ->
         if (playlist == null) return@combine emptyList()
-        val domainById = allSongsWithTags.associate { it.song.id to it.song.toDomain(it.tags) }
+        val domainById = allSongs.associate { it.song.id to it.song.toDomain(it.tags, it.genres) }
         val baseSongs = if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
             matchSmartSongs(playlist, domainById.values.toList())
         } else {
@@ -274,20 +299,25 @@ class TagRepository(private val tagDao: TagDao) {
 
 class AnalyticsRepository(
     private val listeningDao: ListeningDao,
-    private val songDao: SongDao
+    private val songDao: SongDao,
+    private val genreDao: GenreDao
 ) {
     fun observeStats(daysWindow: Int? = null): Flow<ListeningStatsSummary> {
-        val sessionsFlow = if (daysWindow != null) {
-            listeningDao.observeSessionsSince(FormatUtils.startOfDaysAgoMillis(daysWindow - 1))
-        } else {
-            listeningDao.observeAllSessions()
-        }
+        val windowCutoff = daysWindow?.let { FormatUtils.startOfDaysAgoMillis(it - 1) }
         return combine(
-            sessionsFlow,
+            listeningDao.observeAllSessions(),
             listeningDao.observeAllDailySummaries(),
-            songDao.observeAllSongs()
-        ) { sessions, dailySummaries, songs ->
-            val songsById = songs.associateBy { it.id }
+            songDao.observeAllSongsWithRelations(),
+            genreDao.observeAllGenres()
+        ) { allSessions, dailySummaries, songsWithRelations, allGenres ->
+            val sessions = if (windowCutoff != null) {
+                allSessions.filter { it.sessionStart >= windowCutoff }
+            } else {
+                allSessions
+            }
+            val songsById = songsWithRelations.associateBy { it.song.id }
+            val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
+
             val totalMs = sessions.sumOf { it.actualListenedMs }
             val qualified = sessions.count {
                 it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED ||
@@ -302,7 +332,7 @@ class AnalyticsRepository(
                 .groupBy { it.songId ?: (-1L * it.songTitleSnapshot.hashCode()) }
                 .map { (_, group) ->
                     val first = group.first()
-                    val songEntity = first.songId?.let { songsById[it] }
+                    val songEntity = first.songId?.let { songsById[it]?.song }
                     TopEntityStat(
                         name = songEntity?.title ?: first.songTitleSnapshot,
                         subtitle = songEntity?.artist ?: first.artistSnapshot,
@@ -320,7 +350,7 @@ class AnalyticsRepository(
                 .filter { it.artistSnapshot.isNotBlank() && it.artistSnapshot != "Unknown Artist" }
                 .groupBy { it.artistSnapshot }
                 .map { (artist, group) ->
-                    val art = group.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.artworkPath } }
+                    val art = group.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.song?.artworkPath } }
                     TopEntityStat(
                         name = artist,
                         subtitle = "${group.map { it.songTitleSnapshot }.toSet().size} tracks",
@@ -332,18 +362,38 @@ class AnalyticsRepository(
                 .sortedByDescending { it.totalMs }
                 .take(8)
 
-            val topGenres = sessions
-                .filter { it.genreSnapshot.isNotBlank() && it.genreSnapshot != "Unknown Genre" }
-                .groupBy { it.genreSnapshot }
-                .map { (genre, group) ->
+            // Fractional multi-genre breakdown (no double counting + Unclassified bucket in analytics only)
+            val genreBreakdown = GenreAnalyticsCalculator.computeBreakdown(
+                sessions = sessions,
+                songsById = songsById,
+                genreColorsByNormalized = genreColorMap
+            )
+            val topGenres = genreBreakdown
+                .filter { !it.isUnclassified }
+                .map { stat ->
                     TopEntityStat(
-                        name = genre,
-                        playCount = group.size,
-                        totalMs = group.sumOf { it.actualListenedMs }
+                        name = stat.name,
+                        subtitle = "${"%.1f".format(stat.percentage)}% · ${stat.uniqueSongCount} tracks",
+                        playCount = stat.playCount,
+                        totalMs = stat.totalMs
                     )
                 }
-                .sortedByDescending { it.totalMs }
-                .take(6)
+
+            val (trendLabels, genreTrends) = GenreAnalyticsCalculator.computeRecentMonthTrends(
+                sessions = allSessions,
+                songsById = songsById,
+                genreColorsByNormalized = genreColorMap
+            )
+            val monthlyDist = GenreAnalyticsCalculator.computeMonthlyDistributions(
+                sessions = allSessions,
+                songsById = songsById,
+                genreColorsByNormalized = genreColorMap
+            )
+            val yearlyDist = GenreAnalyticsCalculator.computeYearlyDistributions(
+                sessions = allSessions,
+                songsById = songsById,
+                genreColorsByNormalized = genreColorMap
+            )
 
             val summaryMap = dailySummaries.associateBy { it.date }
             val bars = (6 downTo 0).map { offset ->
@@ -371,6 +421,11 @@ class AnalyticsRepository(
                 topSongs = topSongs,
                 topArtists = topArtists,
                 topGenres = topGenres,
+                genreBreakdown = genreBreakdown,
+                genreTrendLabels = trendLabels,
+                genreTrends = genreTrends,
+                monthlyGenreDistributions = monthlyDist,
+                yearlyGenreDistributions = yearlyDist,
                 dailyBars = bars,
                 recentSessions = sessions.take(30)
             )
@@ -414,7 +469,6 @@ class AnalyticsRepository(
         if (activeDateKeys.isEmpty()) return 0
         var streak = 0
         var offset = 0
-        // Allow streak to start today or yesterday
         if (!activeDateKeys.contains(FormatUtils.dateKeyDaysAgo(0))) {
             offset = 1
         }

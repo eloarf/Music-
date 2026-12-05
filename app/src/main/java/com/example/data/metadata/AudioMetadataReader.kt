@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.genres.GenreNormalizer
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -16,7 +17,7 @@ data class ExtractedAudioMetadata(
     val album: String,
     val trackNumber: Int,
     val durationMs: Long,
-    val genre: String,
+    val genres: List<String>,
     val year: Int,
     val artworkPath: String?,
     val fileSizeBytes: Long,
@@ -105,7 +106,8 @@ class AudioMetadataReader(private val context: Context) {
             ?: "Unknown Album"
         val resolvedTrack = trackStr?.substringBefore("/")?.trim()?.toIntOrNull() ?: 0
         val resolvedDuration = durationStr?.toLongOrNull()?.coerceAtLeast(0L) ?: fallbackDurationMs
-        val resolvedGenre = genre?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Genre"
+        // Zero genres by default — parse multi-value genre metadata cleanly without guessing or placeholders
+        val resolvedGenres = GenreNormalizer.parseEmbeddedGenres(genre)
         val resolvedYear = yearStr?.trim()?.take(4)?.toIntOrNull() ?: 0
         val resolvedFormat = inferFormat(cleanFileName, mimeType)
 
@@ -121,7 +123,7 @@ class AudioMetadataReader(private val context: Context) {
             album = resolvedAlbum,
             trackNumber = resolvedTrack,
             durationMs = resolvedDuration,
-            genre = resolvedGenre,
+            genres = resolvedGenres,
             year = resolvedYear,
             artworkPath = cachedArtworkPath,
             fileSizeBytes = sizeBytes,

@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.backup.LibraryMaintenanceWorker
 import com.example.core.AppContainer
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.UserSettings
+import com.example.data.repository.GenreOperationResult
 import com.example.themes.AppThemeConfig
 import com.example.themes.ThemePresets
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +23,8 @@ data class SettingsUiState(
     val activeTheme: AppThemeConfig = ThemePresets.MinimalObsidian,
     val customThemes: List<AppThemeConfig> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
+    val allGenres: List<GenreEntity> = emptyList(),
+    val genreUsageCounts: Map<Long, Int> = emptyMap(),
     val statusMessage: String? = null
 )
 
@@ -33,13 +37,32 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.settingsRepository.activeTheme,
         container.settingsRepository.customThemes,
         container.tagRepository.allTags,
+        container.genreRepository.allGenres,
+        container.genreRepository.allSongGenres,
         statusMessage
-    ) { settings, activeTheme, customThemes, tags, msg ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val settings = values[0] as UserSettings
+        val activeTheme = values[1] as AppThemeConfig
+        @Suppress("UNCHECKED_CAST")
+        val customThemes = values[2] as List<AppThemeConfig>
+        @Suppress("UNCHECKED_CAST")
+        val tags = values[3] as List<TagEntity>
+        @Suppress("UNCHECKED_CAST")
+        val genres = values[4] as List<GenreEntity>
+        @Suppress("UNCHECKED_CAST")
+        val songGenres = values[5] as List<com.example.data.database.entity.SongGenreCrossRef>
+        val msg = values[6] as String?
+
+        val counts = songGenres.groupingBy { it.genreId }.eachCount()
+
         SettingsUiState(
             settings = settings,
             activeTheme = activeTheme,
             customThemes = customThemes,
             allTags = tags,
+            allGenres = genres,
+            genreUsageCounts = counts,
             statusMessage = msg
         )
     }.stateIn(
@@ -87,6 +110,40 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun createCustomGenre(name: String, colorHex: Long) {
+        viewModelScope.launch {
+            when (val res = container.genreRepository.createCustomGenre(name, colorHex)) {
+                is GenreOperationResult.Success -> statusMessage.value = "Added genre '${res.genre.name}'."
+                is GenreOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun addPredefinedGenreToLibrary(name: String) {
+        viewModelScope.launch {
+            val genre = container.genreRepository.createOrGetGenre(name)
+            if (genre != null) {
+                statusMessage.value = "Genre '${genre.name}' ready in your collection."
+            }
+        }
+    }
+
+    fun renameGenre(genreId: Long, newName: String, colorHex: Long? = null) {
+        viewModelScope.launch {
+            when (val res = container.genreRepository.renameGenre(genreId, newName, colorHex)) {
+                is GenreOperationResult.Success -> statusMessage.value = "Updated genre '${res.genre.name}'."
+                is GenreOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun deleteGenre(genreId: Long) {
+        viewModelScope.launch {
+            container.genreRepository.deleteGenre(genreId)
+            statusMessage.value = "Genre deleted. Songs and listening history were preserved."
+        }
+    }
+
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             try {
@@ -103,7 +160,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             try {
                 val res = container.backupManager.importBackupFromUri(uri)
                 statusMessage.value =
-                    "Restored ${res.playlistsRestored} playlists, ${res.tagsRestored} tags, ${res.sessionsRestored} sessions, ${res.themesRestored} themes."
+                    "Restored ${res.playlistsRestored} playlists, ${res.genresRestored} genres, ${res.tagsRestored} tags, ${res.sessionsRestored} sessions, ${res.themesRestored} themes."
             } catch (e: Exception) {
                 statusMessage.value = "Restore failed: ${e.message}"
             }

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.RepeatModePref
 import com.example.data.model.UserSettings
@@ -39,6 +40,7 @@ class SettingsRepository(private val context: Context) {
         val SHOW_UNAVAILABLE_TRACKS = booleanPreferencesKey("show_unavailable_tracks")
         val QUALIFIED_PLAY_MIN_SEC = intPreferencesKey("qualified_play_min_sec")
         val TRACK_HISTORY = booleanPreferencesKey("track_history")
+        val SAF_FOLDER_URIS = stringSetPreferencesKey("saf_folder_uris")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -55,7 +57,8 @@ class SettingsRepository(private val context: Context) {
             autoScanOnLaunch = prefs[Keys.AUTO_SCAN_ON_LAUNCH] ?: true,
             showUnavailableTracks = prefs[Keys.SHOW_UNAVAILABLE_TRACKS] ?: true,
             qualifiedPlayMinSeconds = prefs[Keys.QUALIFIED_PLAY_MIN_SEC] ?: 30,
-            trackListeningHistory = prefs[Keys.TRACK_HISTORY] ?: true
+            trackListeningHistory = prefs[Keys.TRACK_HISTORY] ?: true,
+            safFolderUris = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet()
         )
     }
 
@@ -80,6 +83,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun selectTheme(themeId: String) {
         context.dataStore.edit { it[Keys.ACTIVE_THEME_ID] = themeId }
+    }
+
+    suspend fun addSafFolderUri(treeUri: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet()
+            prefs[Keys.SAF_FOLDER_URIS] = current + treeUri
+        }
     }
 
     suspend fun saveCustomTheme(theme: AppThemeConfig, selectImmediately: Boolean = true) {
@@ -130,6 +140,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SHOW_UNAVAILABLE_TRACKS] = next.showUnavailableTracks
             prefs[Keys.QUALIFIED_PLAY_MIN_SEC] = next.qualifiedPlayMinSeconds
             prefs[Keys.TRACK_HISTORY] = next.trackListeningHistory
+            prefs[Keys.SAF_FOLDER_URIS] = next.safFolderUris
         }
     }
 }

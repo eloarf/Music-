@@ -4,12 +4,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,9 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,7 +40,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +54,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -50,10 +68,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.FormatUtils
 import com.example.data.model.DailyStatPoint
+import com.example.data.model.GenreAnalyticsStat
+import com.example.data.model.GenrePeriodDistribution
+import com.example.data.model.GenreTrendSeries
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class GenreDistributionGranularity(val label: String) {
+    MONTHLY("Monthly"),
+    YEARLY("Yearly")
+}
 
 @Composable
 fun StatisticsScreen(
@@ -313,32 +342,426 @@ fun StatisticsScreen(
                 }
             }
 
-            if (stats.topGenres.isNotEmpty()) {
+            if (stats.genreBreakdown.isNotEmpty()) {
                 item {
-                    Text(
-                        text = "Genres Breakdown",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = tokens.onBackground
+                    Column(
+                        modifier = Modifier.testTag("stats_genre_breakdown_section"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Genre Breakdown",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = tokens.onBackground
+                        )
+                        Text(
+                            text = "Multi-genre songs divide time evenly across genres so totals never double-count.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                }
+                items(
+                    items = stats.genreBreakdown,
+                    key = { "${it.isUnclassified}_${it.name}" }
+                ) { genre ->
+                    GenreBreakdownCard(genre = genre)
+                }
+            }
+
+            if (stats.genreTrends.isNotEmpty() && stats.genreTrendLabels.isNotEmpty()) {
+                item {
+                    GenreTrendsCard(
+                        labels = stats.genreTrendLabels,
+                        seriesList = stats.genreTrends
                     )
                 }
-                items(stats.topGenres, key = { it.name }) { genre ->
-                    ThemedCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            }
+
+            if (stats.monthlyGenreDistributions.isNotEmpty() || stats.yearlyGenreDistributions.isNotEmpty()) {
+                item {
+                    GenrePeriodDistributionCard(
+                        monthly = stats.monthlyGenreDistributions,
+                        yearly = stats.yearlyGenreDistributions
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenreBreakdownCard(genre: GenreAnalyticsStat) {
+    val tokens = LocalPersonalThemeTokens.current
+    val accentColor = if (genre.isUnclassified) tokens.mutedText else Color(genre.colorHex)
+    val fraction = (genre.percentage / 100.0).toFloat().coerceIn(0f, 1f)
+    val sessionsFormatted = formatAttributedSessions(genre.attributedSessions)
+
+    ThemedCard {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Text(
+                        text = genre.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = tokens.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (genre.isUnclassified) {
+                        Surface(
+                            shape = tokens.pillShape,
+                            color = tokens.surfaceVariant
                         ) {
-                            Text(genre.name, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${genre.playCount} sessions · ${FormatUtils.formatListeningTime(genre.totalMs)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.mutedText
+                                text = "Analytics only",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.mutedText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = FormatUtils.formatListeningTime(genre.totalMs),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (genre.isUnclassified) tokens.mutedText else accentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f%%", genre.percentage),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.mutedText
+                    )
+                }
+            }
+
+            // Proportional bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(tokens.onSurface.copy(alpha = 0.08f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.coerceAtLeast(0.02f))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accentColor)
+                )
+            }
+
+            val detailText = if (genre.isUnclassified) {
+                "$sessionsFormatted sessions · ${genre.uniqueSongCount} unassigned track(s)"
+            } else {
+                "$sessionsFormatted attributed sessions · ${genre.uniqueSongCount} track(s)"
+            }
+            Text(
+                text = detailText,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.mutedText
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GenreTrendsCard(
+    labels: List<String>,
+    seriesList: List<GenreTrendSeries>
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val maxMs = (seriesList.flatMap { it.points }.maxOfOrNull { it.totalMs } ?: 0L)
+        .coerceAtLeast(60_000L)
+
+    ThemedCard(modifier = Modifier.testTag("stats_genre_trends_card")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = null, tint = tokens.primary)
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text("Genre Trends Over Time", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Monthly listening share across top genres (last ${labels.size} months)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
             }
         }
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(156.dp)
+        ) {
+            val gridSteps = 3
+            for (step in 0..gridSteps) {
+                val y = size.height * (step.toFloat() / gridSteps)
+                drawLine(
+                    color = tokens.onSurface.copy(alpha = 0.08f),
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            val count = labels.size.coerceAtLeast(1)
+            val horizontalPad = 14.dp.toPx()
+            val usableWidth = (size.width - horizontalPad * 2).coerceAtLeast(1f)
+
+            seriesList.forEach { series ->
+                val lineColor = if (series.isUnclassified) tokens.mutedText else Color(series.colorHex)
+                val path = Path()
+                val offsets = series.points.mapIndexed { idx, pt ->
+                    val x = if (count == 1) {
+                        size.width / 2f
+                    } else {
+                        horizontalPad + (idx.toFloat() / (count - 1)) * usableWidth
+                    }
+                    val ratio = (pt.totalMs.toFloat() / maxMs.toFloat()).coerceIn(0f, 1f)
+                    val y = size.height - 8.dp.toPx() - ratio * (size.height - 16.dp.toPx())
+                    Offset(x, y)
+                }
+
+                offsets.forEachIndexed { idx, offset ->
+                    if (idx == 0) path.moveTo(offset.x, offset.y)
+                    else path.lineTo(offset.x, offset.y)
+                }
+
+                if (offsets.size >= 2) {
+                    drawPath(
+                        path = path,
+                        color = lineColor,
+                        style = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+
+                offsets.forEach { offset ->
+                    drawCircle(
+                        color = lineColor,
+                        radius = 4.dp.toPx(),
+                        center = offset
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            labels.forEach { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            seriesList.forEach { series ->
+                val dotColor = if (series.isUnclassified) tokens.mutedText else Color(series.colorHex)
+                val latestMs = series.points.lastOrNull()?.totalMs ?: 0L
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Text(
+                        text = "${series.genreName} (${FormatUtils.formatListeningTime(latestMs)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenrePeriodDistributionCard(
+    monthly: List<GenrePeriodDistribution>,
+    yearly: List<GenrePeriodDistribution>
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var granularity by rememberSaveable { mutableStateOf(GenreDistributionGranularity.MONTHLY) }
+    val periods = when (granularity) {
+        GenreDistributionGranularity.MONTHLY -> monthly
+        GenreDistributionGranularity.YEARLY -> yearly
+    }
+    var selectedPeriodKey by rememberSaveable(granularity) { mutableStateOf(periods.firstOrNull()?.periodKey.orEmpty()) }
+
+    LaunchedEffect(periods) {
+        if (periods.isNotEmpty() && periods.none { it.periodKey == selectedPeriodKey }) {
+            selectedPeriodKey = periods.first().periodKey
+        }
+    }
+
+    val selected = remember(periods, selectedPeriodKey) {
+        periods.firstOrNull { it.periodKey == selectedPeriodKey } ?: periods.firstOrNull()
+    }
+
+    ThemedCard(modifier = Modifier.testTag("stats_genre_period_card")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = tokens.accent)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Genre Distribution by Period", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GenreDistributionGranularity.entries.forEach { option ->
+                FilterChip(
+                    selected = granularity == option,
+                    onClick = { granularity = option },
+                    label = { Text(option.label) },
+                    modifier = Modifier.testTag("stats_genre_granularity_${option.name.lowercase()}")
+                )
+            }
+        }
+
+        if (periods.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                periods.forEach { period ->
+                    FilterChip(
+                        selected = selected?.periodKey == period.periodKey,
+                        onClick = { selectedPeriodKey = period.periodKey },
+                        label = { Text(period.periodLabel) }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        if (selected == null || selected.breakdown.isEmpty()) {
+            Text(
+                text = "No sessions recorded for this period yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.mutedText
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = selected.periodLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Total: ${FormatUtils.formatListeningTime(selected.totalMs)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Stacked distribution bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(tokens.onSurface.copy(alpha = 0.08f))
+            ) {
+                selected.breakdown.forEach { stat ->
+                    val weight = stat.percentage.toFloat().coerceAtLeast(0.5f)
+                    val segColor = if (stat.isUnclassified) tokens.mutedText else Color(stat.colorHex)
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .fillMaxHeight()
+                            .background(segColor)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                selected.breakdown.forEach { stat ->
+                    val dotColor = if (stat.isUnclassified) tokens.mutedText else Color(stat.colorHex)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = stat.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${FormatUtils.formatListeningTime(stat.totalMs)} (${String.format(Locale.US, "%.1f%%", stat.percentage)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (stat.isUnclassified) tokens.mutedText else tokens.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAttributedSessions(value: Double): String {
+    val roundedInt = value.roundToInt().toDouble()
+    return if (abs(value - roundedInt) < 0.05) {
+        roundedInt.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", value)
     }
 }
 

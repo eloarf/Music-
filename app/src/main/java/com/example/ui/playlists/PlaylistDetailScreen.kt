@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -45,11 +44,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.PlaylistEntity
+import com.example.data.database.entity.TagEntity
+import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
+import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PlaylistPickerDialog
+import com.example.ui.components.SongActionBottomSheet
+import com.example.ui.components.SongDetailsDialog
 import com.example.ui.components.SongRowItem
+import com.example.ui.components.TagPickerDialog
 import com.example.ui.theme.LocalPersonalThemeTokens
 
 @Composable
@@ -57,8 +64,20 @@ fun PlaylistDetailScreen(
     playlistId: Long,
     viewModel: PlaylistsViewModel,
     playbackState: PlaybackUiState,
+    allTags: List<TagEntity>,
+    allGenres: List<GenreEntity>,
+    manualPlaylists: List<PlaylistModel>,
     onBack: () -> Unit,
-    onPlaySongs: (List<Song>, Int, String) -> Unit
+    onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onPlayNext: (Song) -> Unit,
+    onAddToQueue: (Song) -> Unit,
+    onAddToPlaylist: (Long, Long) -> Unit,
+    onCreatePlaylistAndAdd: (String, Long) -> Unit,
+    onSaveSongGenres: (Long, List<String>) -> Unit,
+    onCreateCustomGenre: (String, Long) -> Unit,
+    onToggleTag: (Long, String) -> Unit,
+    onSaveSongMetadata: (Long, String, String, String, String, Int) -> Unit,
+    onDeleteSongFromLibrary: (Long) -> Unit
 ) {
     val playlist by viewModel.observePlaylist(playlistId).collectAsStateWithLifecycle(initialValue = null)
     val songs by viewModel.observePlaylistSongs(playlistId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -66,6 +85,12 @@ fun PlaylistDetailScreen(
 
     var sortMenuOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
+    var actionSong by remember { mutableStateOf<Song?>(null) }
+    var genreDialogSong by remember { mutableStateOf<Song?>(null) }
+    var tagDialogSong by remember { mutableStateOf<Song?>(null) }
+    var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
+    var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
     val pl = playlist
     Column(
@@ -191,11 +216,7 @@ fun PlaylistDetailScreen(
                             isCurrent = playbackState.currentSong?.id == song.id,
                             isPlaying = playbackState.isPlaying,
                             onPlayClick = { onPlaySongs(songs, index, "PLAYLIST:${pl?.name ?: "Playlist"}") },
-                            onMoreClick = {
-                                if (pl?.playlistType == PlaylistEntity.TYPE_MANUAL) {
-                                    viewModel.removeSongFromPlaylist(playlistId, song.id)
-                                }
-                            }
+                            onMoreClick = { actionSong = song }
                         )
                         if (isManualCustomOrder) {
                             Row(
@@ -225,6 +246,93 @@ fun PlaylistDetailScreen(
                 }
             }
         }
+    }
+
+    actionSong?.let { target ->
+        val freshSong = songs.firstOrNull { it.id == target.id } ?: target
+        val isManual = pl?.playlistType == PlaylistEntity.TYPE_MANUAL
+        SongActionBottomSheet(
+            song = freshSong,
+            onDismiss = { actionSong = null },
+            onPlayNext = { onPlayNext(freshSong) },
+            onAddToQueue = { onAddToQueue(freshSong) },
+            onAddToPlaylist = { playlistDialogSong = freshSong },
+            onManageGenres = { genreDialogSong = freshSong },
+            onManageTags = { tagDialogSong = freshSong },
+            onShowDetails = { detailsSong = freshSong },
+            onDeleteFromLibrary = { deleteConfirmSong = freshSong },
+            extraPlaylistActionLabel = if (isManual) "Remove from This Playlist" else null,
+            onExtraPlaylistAction = if (isManual) {
+                { viewModel.removeSongFromPlaylist(playlistId, freshSong.id) }
+            } else null
+        )
+    }
+
+    genreDialogSong?.let { target ->
+        val freshSong = songs.firstOrNull { it.id == target.id } ?: target
+        AddGenresDialog(
+            title = "Add Genres",
+            subtitle = "${freshSong.title} · ${freshSong.artist}",
+            initialSelectedGenres = freshSong.genres,
+            allExistingGenres = allGenres,
+            onCreateCustomGenre = onCreateCustomGenre,
+            onSave = { names, _ -> onSaveSongGenres(freshSong.id, names) },
+            onDismiss = { genreDialogSong = null }
+        )
+    }
+
+    tagDialogSong?.let { target ->
+        val freshSong = songs.firstOrNull { it.id == target.id } ?: target
+        TagPickerDialog(
+            song = freshSong,
+            allTags = allTags,
+            onToggleTag = { tagName -> onToggleTag(freshSong.id, tagName) },
+            onDismiss = { tagDialogSong = null }
+        )
+    }
+
+    playlistDialogSong?.let { song ->
+        PlaylistPickerDialog(
+            song = song,
+            manualPlaylists = manualPlaylists,
+            onSelectPlaylist = { plId -> onAddToPlaylist(plId, song.id) },
+            onCreateNewPlaylist = { name -> onCreatePlaylistAndAdd(name, song.id) },
+            onDismiss = { playlistDialogSong = null }
+        )
+    }
+
+    detailsSong?.let { target ->
+        val freshSong = songs.firstOrNull { it.id == target.id } ?: target
+        SongDetailsDialog(
+            song = freshSong,
+            onEditGenres = { genreDialogSong = freshSong },
+            onSaveMetadata = { title, artist, albumArtist, album, year ->
+                onSaveSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
+            },
+            onDismiss = { detailsSong = null }
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmSong = null },
+            title = { Text("Remove from Library?") },
+            text = {
+                Text("Remove '${song.title}' from Personal Music? Your file on disk and listening history stay intact.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSongFromLibrary(song.id)
+                        deleteConfirmSong = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmSong = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (renameDialogOpen && pl != null) {

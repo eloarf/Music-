@@ -1,20 +1,31 @@
 package com.example.data.database
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.PlaylistDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
+import com.example.data.database.entity.AlbumDefaultGenreEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SongEntity
+import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongTagEntity
 import com.example.data.database.entity.TagEntity
+import com.example.genres.GenreCatalogue
+import com.example.genres.GenreCategory
+import com.example.genres.GenreNormalizer
 
 @Database(
     entities = [
@@ -23,20 +34,208 @@ import com.example.data.database.entity.TagEntity
         PlaylistSongEntity::class,
         TagEntity::class,
         SongTagEntity::class,
+        GenreEntity::class,
+        SongGenreCrossRef::class,
+        AlbumDefaultGenreEntity::class,
         ListeningSessionEntity::class,
         DailyListeningSummaryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun songDao(): SongDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun tagDao(): TagDao
+    abstract fun genreDao(): GenreDao
     abstract fun listeningDao(): ListeningDao
 
     companion object {
         private const val DB_NAME = "personal_music.db"
+
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = System.currentTimeMillis()
+
+                // 1. Create genres, song_genres, and album_default_genres tables
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `genres` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `normalizedName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `colorHex` INTEGER NOT NULL,
+                        `isCustom` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_genres_normalizedName` ON `genres` (`normalizedName`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `song_genres` (
+                        `songId` INTEGER NOT NULL,
+                        `genreId` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`songId`, `genreId`),
+                        FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`genreId`) REFERENCES `genres`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_genres_songId` ON `song_genres` (`songId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_genres_genreId` ON `song_genres` (`genreId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `album_default_genres` (
+                        `albumKey` TEXT NOT NULL,
+                        `genreId` INTEGER NOT NULL,
+                        PRIMARY KEY(`albumKey`, `genreId`),
+                        FOREIGN KEY(`genreId`) REFERENCES `genres`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_default_genres_albumKey` ON `album_default_genres` (`albumKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_default_genres_genreId` ON `album_default_genres` (`genreId`)")
+
+                // 2. Read existing song genre values from v1 songs table before column removal
+                val pendingAssignments = mutableListOf<Pair<Long, String>>()
+                db.query("SELECT id, genre FROM songs").use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val genreIdx = cursor.getColumnIndex("genre")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || genreIdx < 0) continue
+                        val songId = cursor.getLong(idIdx)
+                        val rawGenre = cursor.getString(genreIdx)
+                        val parsed = GenreNormalizer.parseEmbeddedGenres(rawGenre)
+                        parsed.forEach { genreName ->
+                            pendingAssignments.add(songId to genreName)
+                        }
+                    }
+                }
+
+                // 3. Upsert normalized genres into genres table
+                val genreIdByNormalized = mutableMapOf<String, Long>()
+                pendingAssignments.forEach { (_, displayName) ->
+                    val normalized = GenreNormalizer.normalizeKey(displayName)
+                    if (normalized !in genreIdByNormalized) {
+                        val spec = GenreCatalogue.findByNormalized(normalized)
+                        val values = ContentValues().apply {
+                            put("name", spec?.name ?: displayName)
+                            put("normalizedName", normalized)
+                            put("category", (spec?.primaryCategory ?: GenreCategory.CUSTOM).name)
+                            put("colorHex", spec?.colorHex ?: GenreCatalogue.defaultColorFor(displayName))
+                            put("isCustom", if (spec == null) 1 else 0)
+                            put("createdAt", now)
+                        }
+                        val insertedId = db.insert("genres", SQLiteDatabase.CONFLICT_IGNORE, values)
+                        val resolvedId = if (insertedId > 0L) {
+                            insertedId
+                        } else {
+                            db.query(
+                                "SELECT id FROM genres WHERE normalizedName = ? LIMIT 1",
+                                arrayOf(normalized)
+                            ).use { c -> if (c.moveToFirst()) c.getLong(0) else -1L }
+                        }
+                        if (resolvedId > 0L) {
+                            genreIdByNormalized[normalized] = resolvedId
+                        }
+                    }
+                }
+
+                // 4. Snapshot FK-dependent tables into temp tables so DROP TABLE songs never cascades away data
+                db.execSQL("CREATE TEMP TABLE `_tmp_playlist_songs` AS SELECT * FROM `playlist_songs`")
+                db.execSQL("CREATE TEMP TABLE `_tmp_song_tags` AS SELECT * FROM `song_tags`")
+                db.execSQL("CREATE TEMP TABLE `_tmp_session_song_links` AS SELECT `id`, `songId` FROM `listening_sessions` WHERE `songId` IS NOT NULL")
+
+                // 5. Recreate songs table without `genre` column and with edit preservation flags
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `songs_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `audioUri` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `albumArtist` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `trackNumber` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `year` INTEGER NOT NULL,
+                        `artworkPath` TEXT,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `dateAdded` INTEGER NOT NULL,
+                        `lastModified` INTEGER NOT NULL,
+                        `audioFormat` TEXT NOT NULL,
+                        `contentHash` TEXT,
+                        `isAvailable` INTEGER NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `genresEditedByUser` INTEGER NOT NULL,
+                        `metadataEditedByUser` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `songs_new` (
+                        `id`, `audioUri`, `fileName`, `title`, `artist`, `albumArtist`, `album`,
+                        `trackNumber`, `durationMs`, `year`, `artworkPath`, `fileSizeBytes`,
+                        `dateAdded`, `lastModified`, `audioFormat`, `contentHash`,
+                        `isAvailable`, `sourceType`, `genresEditedByUser`, `metadataEditedByUser`
+                    )
+                    SELECT
+                        `id`, `audioUri`, `fileName`, `title`, `artist`, `albumArtist`, `album`,
+                        `trackNumber`, `durationMs`, `year`, `artworkPath`, `fileSizeBytes`,
+                        `dateAdded`, `lastModified`, `audioFormat`, `contentHash`,
+                        `isAvailable`, `sourceType`, 0, 0
+                    FROM `songs`
+                    """.trimIndent()
+                )
+
+                db.execSQL("DROP TABLE `songs`")
+                db.execSQL("ALTER TABLE `songs_new` RENAME TO `songs`")
+
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_songs_audioUri` ON `songs` (`audioUri`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_artist` ON `songs` (`artist`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_album` ON `songs` (`album`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_isAvailable` ON `songs` (`isAvailable`)")
+
+                // 6. Restore FK-dependent rows cleanly
+                db.execSQL("INSERT OR IGNORE INTO `playlist_songs` SELECT * FROM `_tmp_playlist_songs`")
+                db.execSQL("INSERT OR IGNORE INTO `song_tags` SELECT * FROM `_tmp_song_tags`")
+                db.execSQL(
+                    """
+                    UPDATE `listening_sessions`
+                    SET `songId` = (
+                        SELECT `_tmp_session_song_links`.`songId`
+                        FROM `_tmp_session_song_links`
+                        WHERE `_tmp_session_song_links`.`id` = `listening_sessions`.`id`
+                    )
+                    WHERE `id` IN (SELECT `id` FROM `_tmp_session_song_links`)
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE IF EXISTS `_tmp_playlist_songs`")
+                db.execSQL("DROP TABLE IF EXISTS `_tmp_song_tags`")
+                db.execSQL("DROP TABLE IF EXISTS `_tmp_session_song_links`")
+
+                // 7. Insert song_genres cross-references for valid non-placeholder v1 genres
+                pendingAssignments.forEach { (songId, displayName) ->
+                    val normalized = GenreNormalizer.normalizeKey(displayName)
+                    val genreId = genreIdByNormalized[normalized] ?: return@forEach
+                    val values = ContentValues().apply {
+                        put("songId", songId)
+                        put("genreId", genreId)
+                        put("addedAt", now)
+                    }
+                    db.insert("song_genres", SQLiteDatabase.CONFLICT_IGNORE, values)
+                }
+            }
+        }
 
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
@@ -44,7 +243,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 DB_NAME
             )
-                .fallbackToDestructiveMigration(dropAllTables = false)
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
     }

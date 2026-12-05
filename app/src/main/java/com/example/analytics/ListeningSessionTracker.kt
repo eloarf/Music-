@@ -87,6 +87,8 @@ class ListeningSessionTracker(
         // Ignore sub-1.5s accidental taps
         if (listenedMs < 1_500L) return
 
+        val genresSnapshot = song.genres.joinToString("; ") { it.name }
+
         scope.launch {
             val settings = settingsRepository.getSettingsOnce()
             if (!settings.trackListeningHistory) return@launch
@@ -107,7 +109,7 @@ class ListeningSessionTracker(
                     songTitleSnapshot = song.title,
                     artistSnapshot = song.artist,
                     albumSnapshot = song.album,
-                    genreSnapshot = song.genre,
+                    genreSnapshot = genresSnapshot,
                     sessionStart = wallStart,
                     sessionEnd = wallEnd,
                     actualListenedMs = listenedMs,

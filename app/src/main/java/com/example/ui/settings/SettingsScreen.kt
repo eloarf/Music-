@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
@@ -45,6 +46,7 @@ fun SettingsScreen(
     hasAudioPermission: Boolean,
     onRequestPermission: () -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenGenreManager: () -> Unit,
     onOpenTagManager: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
@@ -121,6 +123,31 @@ fun SettingsScreen(
             }
         }
 
+        // Genre Manager Card
+        item {
+            ThemedCard(
+                onClick = onOpenGenreManager,
+                modifier = Modifier.testTag("settings_genre_manager_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Category, contentDescription = null, tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Genre Manager", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${state.allGenres.size} genres · Predefined catalogue & custom genres",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+        }
+
         // Tag Manager Card
         item {
             ThemedCard(
@@ -136,7 +163,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Hashtag Manager", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "${state.allTags.size} hashtags defined",
+                            "${state.allTags.size} personal hashtags defined",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.mutedText
                         )

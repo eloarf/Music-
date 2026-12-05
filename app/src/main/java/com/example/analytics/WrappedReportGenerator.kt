@@ -1,6 +1,7 @@
 package com.example.analytics
 
 import com.example.core.FormatUtils
+import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
@@ -39,7 +40,8 @@ data class WrappedReport(
 class WrappedReportGenerator(
     private val listeningDao: ListeningDao,
     private val songDao: SongDao,
-    private val tagDao: TagDao
+    private val tagDao: TagDao,
+    private val genreDao: GenreDao
 ) {
     suspend fun generate(period: WrappedPeriod): WrappedReport = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -83,9 +85,11 @@ class WrappedReportGenerator(
             )
         }
 
-        val songsById = songDao.getAllSongsOnce().associateBy { it.id }
+        val songsWithRel = songDao.getAllSongsWithRelationsOnce()
+        val songsRelById = songsWithRel.associateBy { it.song.id }
         val tagsById = tagDao.getAllTagsOnce().associateBy { it.id }
         val songTagsBySong = tagDao.getAllSongTagsOnce().groupBy { it.songId }
+        val genreColorMap = genreDao.getAllGenresOnce().associate { it.normalizedName to it.colorHex }
 
         val totalMs = sessions.sumOf { it.actualListenedMs }
         val qualifiedPlays = sessions.count {
@@ -104,7 +108,7 @@ class WrappedReportGenerator(
             .groupBy { it.songId ?: (-1L * it.songTitleSnapshot.hashCode()) }
             .map { (_, grp) ->
                 val first = grp.first()
-                val song = first.songId?.let { songsById[it] }
+                val song = first.songId?.let { songsRelById[it]?.song }
                 TopEntityStat(
                     name = song?.title ?: first.songTitleSnapshot,
                     subtitle = song?.artist ?: first.artistSnapshot,
@@ -121,7 +125,7 @@ class WrappedReportGenerator(
             .filter { it.artistSnapshot.isNotBlank() && it.artistSnapshot != "Unknown Artist" }
             .groupBy { it.artistSnapshot }
             .map { (artist, grp) ->
-                val art = grp.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.artworkPath } }
+                val art = grp.firstNotNullOfOrNull { s -> s.songId?.let { songsRelById[it]?.song?.artworkPath } }
                 TopEntityStat(
                     name = artist,
                     subtitle = "${grp.map { it.songTitleSnapshot }.toSet().size} tracks",
@@ -154,13 +158,12 @@ class WrappedReportGenerator(
             .sortedByDescending { it.totalMs }
             .take(5)
 
-        val topGenre = sessions
-            .map { it.genreSnapshot }
-            .filter { it.isNotBlank() && it != "Unknown Genre" }
-            .groupingBy { it }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
+        val genreBreakdown = GenreAnalyticsCalculator.computeBreakdown(
+            sessions = sessions,
+            songsById = songsRelById,
+            genreColorsByNormalized = genreColorMap
+        )
+        val topGenre = genreBreakdown.firstOrNull { !it.isUnclassified }?.name
 
         val (peakLabel, peakRange) = computePeakTimeOfDay(sessions)
         val longestStreak = computeLongestStreak(sessions)
@@ -193,7 +196,7 @@ class WrappedReportGenerator(
     }
 
     private fun computePeakTimeOfDay(sessions: List<ListeningSessionEntity>): Pair<String, String> {
-        val buckets = IntArray(4) // 0: Morning, 1: Afternoon, 2: Evening, 3: Night
+        val buckets = IntArray(4)
         val cal = Calendar.getInstance()
         sessions.forEach { s ->
             cal.timeInMillis = s.sessionStart

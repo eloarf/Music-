@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -190,6 +191,7 @@ fun ArtworkImage(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SongRowItem(
     song: Song,
@@ -197,15 +199,20 @@ fun SongRowItem(
     isPlaying: Boolean,
     onPlayClick: () -> Unit,
     onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null
 ) {
     val tokens = LocalPersonalThemeTokens.current
     val rowBg = when {
+        isSelected -> tokens.primary.copy(alpha = 0.20f)
         isCurrent -> tokens.primary.copy(alpha = 0.14f)
         !song.isAvailable -> tokens.surfaceVariant.copy(alpha = 0.45f)
         else -> tokens.surface
     }
-    val border = if (isCurrent) {
+    val border = if (isSelected || isCurrent) {
         BorderStroke(1.5.dp, tokens.primary)
     } else if (tokens.cardBorderWidth > 0.dp) {
         BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor)
@@ -215,11 +222,21 @@ fun SongRowItem(
         modifier = modifier
             .fillMaxWidth()
             .testTag("song_row_${song.id}")
-            .clickable(enabled = song.isAvailable, onClick = onPlayClick),
+            .combinedClickable(
+                enabled = song.isAvailable || selectionMode,
+                onClick = {
+                    if (selectionMode && onToggleSelect != null) {
+                        onToggleSelect()
+                    } else if (song.isAvailable) {
+                        onPlayClick()
+                    }
+                },
+                onLongClick = onLongClick
+            ),
         shape = tokens.cardShape,
         color = rowBg,
         border = border,
-        shadowElevation = if (isCurrent) 2.dp else 0.dp
+        shadowElevation = if (isCurrent || isSelected) 2.dp else 0.dp
     ) {
         Row(
             modifier = Modifier
@@ -227,6 +244,14 @@ fun SongRowItem(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectionMode) {
+                androidx.compose.material3.Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect?.invoke() },
+                    modifier = Modifier.testTag("song_checkbox_${song.id}")
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             ArtworkImage(
                 artworkPath = song.artworkPath,
                 title = song.title,
@@ -267,7 +292,7 @@ fun SongRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (song.tags.isNotEmpty() || !song.isAvailable) {
+                if (song.genres.isNotEmpty() || song.tags.isNotEmpty() || !song.isAvailable) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -281,7 +306,32 @@ fun SongRowItem(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        song.tags.take(3).forEach { tag ->
+                        song.genres.take(2).forEach { genre ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(tokens.pillShape)
+                                    .border(
+                                        1.dp,
+                                        Color(genre.colorHex.toInt()).copy(alpha = 0.65f),
+                                        tokens.pillShape
+                                    )
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = genre.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onSurface
+                                )
+                            }
+                        }
+                        if (song.genres.size > 2) {
+                            Text(
+                                text = "+${song.genres.size - 2}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.mutedText
+                            )
+                        }
+                        song.tags.take(2).forEach { tag ->
                             Box(
                                 modifier = Modifier
                                     .clip(tokens.pillShape)
@@ -311,15 +361,17 @@ fun SongRowItem(
                     color = tokens.accent
                 )
             }
-            IconButton(
-                onClick = onMoreClick,
-                modifier = Modifier.testTag("song_more_${song.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Track options for ${song.title}",
-                    tint = tokens.mutedText
-                )
+            if (!selectionMode) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.testTag("song_more_${song.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Track options for ${song.title}",
+                        tint = tokens.mutedText
+                    )
+                }
             }
         }
     }

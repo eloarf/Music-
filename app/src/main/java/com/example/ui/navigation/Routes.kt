@@ -30,4 +30,10 @@ object WrappedReportRoute
 data class PlaylistDetailRoute(val playlistId: Long)
 
 @Serializable
+data class AlbumDetailRoute(val albumName: String, val artistName: String)
+
+@Serializable
 object TagManagerRoute
+
+@Serializable
+object GenreManagerRoute

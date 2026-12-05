@@ -22,11 +22,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
@@ -55,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
+import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionAndImportCard
@@ -76,13 +82,17 @@ fun LibraryScreen(
     onImportFolder: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit
+    onAddToQueue: (Song) -> Unit,
+    onOpenAlbum: (albumName: String, artistName: String) -> Unit,
+    onOpenGenreManager: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var actionSong by remember { mutableStateOf<Song?>(null) }
+    var genreDialogSong by remember { mutableStateOf<Song?>(null) }
+    var showBulkGenresDialog by remember { mutableStateOf(false) }
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
@@ -104,9 +114,13 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Music Library",
+                        text = if (state.isSelectionMode) {
+                            "${state.selectedSongIds.size} Selected"
+                        } else {
+                            "Music Library"
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         color = tokens.onBackground
                     )
@@ -117,6 +131,28 @@ fun LibraryScreen(
                     )
                 }
                 Row {
+                    if (state.selectedTab == LibraryTab.SONGS && state.songs.isNotEmpty()) {
+                        IconButton(
+                            onClick = { viewModel.toggleSelectionMode() },
+                            modifier = Modifier.testTag("library_bulk_select_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (state.isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                                contentDescription = if (state.isSelectionMode) "Exit bulk select" else "Bulk select songs",
+                                tint = if (state.isSelectionMode) tokens.primary else tokens.onBackground
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenGenreManager,
+                        modifier = Modifier.testTag("library_genre_manager_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Category,
+                            contentDescription = "Manage genres",
+                            tint = tokens.onBackground
+                        )
+                    }
                     IconButton(
                         onClick = onImportFolder,
                         modifier = Modifier.testTag("library_import_folder_btn")
@@ -172,10 +208,49 @@ fun LibraryScreen(
                 }
             }
 
+            // Bulk Selection Action Bar
+            if (state.isSelectionMode) {
+                ThemedCard(containerColor = tokens.surfaceVariant) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.selectAllVisible() },
+                            shape = tokens.pillShape
+                        ) {
+                            Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("All")
+                        }
+                        Button(
+                            onClick = { showBulkGenresDialog = true },
+                            enabled = state.selectedSongIds.isNotEmpty(),
+                            shape = tokens.pillShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.primary,
+                                contentColor = tokens.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bulk_edit_genres_btn")
+                        ) {
+                            Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Edit Genres (${state.selectedSongIds.size})")
+                        }
+                        TextButton(onClick = { viewModel.clearSelection() }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = viewModel::setSearchQuery,
-                placeholder = { Text("Search songs, artists, albums, #tags") },
+                placeholder = { Text("Search songs, artists, albums, genres, #tags") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
@@ -191,13 +266,36 @@ fun LibraryScreen(
                     .testTag("library_search_input")
             )
 
+            // Genre Filter Chips (independent from personal #hashtags)
+            if (state.allGenres.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Genres:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                    state.allGenres.forEach { genre ->
+                        FilterChip(
+                            selected = state.selectedGenreFilter == genre.name,
+                            onClick = { viewModel.setGenreFilter(genre.name) },
+                            label = { Text(genre.name) }
+                        )
+                    }
+                }
+            }
+
+            // Personal Hashtag Filter Chips
             if (state.allTags.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text("Tags:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
                     state.allTags.forEach { tag ->
                         FilterChip(
                             selected = state.selectedTagFilter == tag.name,
@@ -257,7 +355,7 @@ fun LibraryScreen(
                 }
             }
 
-            if (state.songs.isEmpty() && (!hasAudioPermission || state.searchQuery.isBlank())) {
+            if (state.songs.isEmpty() && (!hasAudioPermission || (state.searchQuery.isBlank() && state.selectedGenreFilter == null && state.selectedTagFilter == null))) {
                 item {
                     PermissionAndImportCard(
                         hasAudioPermission = hasAudioPermission,
@@ -275,9 +373,13 @@ fun LibraryScreen(
                     if (state.songs.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = if (state.searchQuery.isNotBlank()) "No matching tracks" else "No audio files yet",
-                                subtitle = if (state.searchQuery.isNotBlank()) {
-                                    "Try clearing your search or hashtag filter."
+                                title = if (state.searchQuery.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
+                                    "No matching tracks"
+                                } else {
+                                    "No audio files yet"
+                                },
+                                subtitle = if (state.searchQuery.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
+                                    "Try clearing your search, genre, or hashtag filter."
                                 } else {
                                     "Scan device storage or import audio files via the buttons above."
                                 }
@@ -291,7 +393,11 @@ fun LibraryScreen(
                                 isCurrent = playbackState.currentSong?.id == song.id,
                                 isPlaying = playbackState.isPlaying,
                                 onPlayClick = { onPlaySongs(state.songs, idx, "LIBRARY") },
-                                onMoreClick = { actionSong = song }
+                                onMoreClick = { actionSong = song },
+                                selectionMode = state.isSelectionMode,
+                                isSelected = song.id in state.selectedSongIds,
+                                onToggleSelect = { viewModel.toggleSongSelection(song.id) },
+                                onLongClick = { viewModel.startSelectionWithSong(song.id) }
                             )
                         }
                     }
@@ -300,7 +406,8 @@ fun LibraryScreen(
                 LibraryTab.ALBUMS -> {
                     items(state.albums, key = { it.name }) { album ->
                         ThemedCard(
-                            onClick = { onPlaySongs(album.songs, 0, "ALBUM:${album.name}") }
+                            onClick = { onOpenAlbum(album.name, album.artist) },
+                            modifier = Modifier.testTag("album_card_${album.name}")
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 ArtworkImage(
@@ -321,11 +428,30 @@ fun LibraryScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.mutedText
                                     )
+                                    val albumGenreNames = album.songs.flatMap { it.genres }.map { it.name }.distinct()
+                                    if (albumGenreNames.isNotEmpty()) {
+                                        Text(
+                                            albumGenreNames.take(3).joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onPlaySongs(album.songs, 0, "ALBUM:${album.name}") }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Play ${album.name}",
+                                        tint = tokens.primary
+                                    )
                                 }
                                 Icon(
                                     imageVector = Icons.Default.Album,
-                                    contentDescription = null,
-                                    tint = tokens.primary
+                                    contentDescription = "Open album details",
+                                    tint = tokens.mutedText
                                 )
                             }
                         }
@@ -387,16 +513,44 @@ fun LibraryScreen(
         }
     }
 
-    actionSong?.let { song ->
+    actionSong?.let { target ->
+        val freshSong = state.songs.firstOrNull { it.id == target.id } ?: target
         SongActionBottomSheet(
-            song = song,
+            song = freshSong,
             onDismiss = { actionSong = null },
-            onPlayNext = { onPlayNext(song) },
-            onAddToQueue = { onAddToQueue(song) },
-            onAddToPlaylist = { playlistDialogSong = song },
-            onManageTags = { tagDialogSong = song },
-            onShowDetails = { detailsSong = song },
-            onDeleteFromLibrary = { deleteConfirmSong = song }
+            onPlayNext = { onPlayNext(freshSong) },
+            onAddToQueue = { onAddToQueue(freshSong) },
+            onAddToPlaylist = { playlistDialogSong = freshSong },
+            onManageGenres = { genreDialogSong = freshSong },
+            onManageTags = { tagDialogSong = freshSong },
+            onShowDetails = { detailsSong = freshSong },
+            onDeleteFromLibrary = { deleteConfirmSong = freshSong }
+        )
+    }
+
+    genreDialogSong?.let { target ->
+        val freshSong = state.songs.firstOrNull { it.id == target.id } ?: target
+        AddGenresDialog(
+            title = "Add Genres",
+            subtitle = "${freshSong.title} · ${freshSong.artist}",
+            initialSelectedGenres = freshSong.genres,
+            allExistingGenres = state.allGenres,
+            onCreateCustomGenre = { name, color -> viewModel.createCustomGenre(name, color) },
+            onSave = { names, _ -> viewModel.setSongGenres(freshSong.id, names) },
+            onDismiss = { genreDialogSong = null }
+        )
+    }
+
+    if (showBulkGenresDialog) {
+        AddGenresDialog(
+            title = "Bulk Edit Genres",
+            subtitle = "${state.selectedSongIds.size} selected song(s)",
+            initialSelectedGenres = emptyList(),
+            allExistingGenres = state.allGenres,
+            showReplaceToggle = true,
+            onCreateCustomGenre = { name, color -> viewModel.createCustomGenre(name, color) },
+            onSave = { names, replace -> viewModel.applyBulkGenres(names, replace) },
+            onDismiss = { showBulkGenresDialog = false }
         )
     }
 
@@ -420,8 +574,16 @@ fun LibraryScreen(
         )
     }
 
-    detailsSong?.let { song ->
-        SongDetailsDialog(song = song, onDismiss = { detailsSong = null })
+    detailsSong?.let { target ->
+        val freshSong = state.songs.firstOrNull { it.id == target.id } ?: target
+        SongDetailsDialog(
+            song = freshSong,
+            onEditGenres = { genreDialogSong = freshSong },
+            onSaveMetadata = { title, artist, albumArtist, album, year ->
+                viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
+            },
+            onDismiss = { detailsSong = null }
+        )
     }
 
     deleteConfirmSong?.let { song ->

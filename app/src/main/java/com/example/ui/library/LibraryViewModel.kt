@@ -4,14 +4,19 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
+import com.example.data.model.UserSettings
+import com.example.data.repository.GenreOperationResult
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -46,11 +51,15 @@ data class LibraryUiState(
     val artists: List<ArtistGroup> = emptyList(),
     val formats: List<FormatGroup> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
+    val allGenres: List<GenreEntity> = emptyList(),
     val manualPlaylists: List<PlaylistModel> = emptyList(),
     val searchQuery: String = "",
     val selectedTab: LibraryTab = LibraryTab.SONGS,
     val sortOption: LibrarySortOption = LibrarySortOption.TITLE,
     val selectedTagFilter: String? = null,
+    val selectedGenreFilter: String? = null,
+    val isSelectionMode: Boolean = false,
+    val selectedSongIds: Set<Long> = emptySet(),
     val showUnavailable: Boolean = true,
     val isScanning: Boolean = false,
     val statusBanner: String? = null
@@ -62,18 +71,25 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val selectedTab = MutableStateFlow(LibraryTab.SONGS)
     private val sortOption = MutableStateFlow(LibrarySortOption.TITLE)
     private val selectedTagFilter = MutableStateFlow<String?>(null)
+    private val selectedGenreFilter = MutableStateFlow<String?>(null)
+    private val isSelectionMode = MutableStateFlow(false)
+    private val selectedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isScanning = MutableStateFlow(false)
     private val statusBanner = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<LibraryUiState> = combine(
         container.musicRepository.observeAllSongs(),
         container.tagRepository.allTags,
+        container.genreRepository.allGenres,
         container.playlistRepository.observePlaylistsWithCounts(),
         container.settingsRepository.userSettings,
         searchQuery,
         selectedTab,
         sortOption,
         selectedTagFilter,
+        selectedGenreFilter,
+        isSelectionMode,
+        selectedSongIds,
         isScanning,
         statusBanner
     ) { values ->
@@ -82,14 +98,20 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         @Suppress("UNCHECKED_CAST")
         val tags = values[1] as List<TagEntity>
         @Suppress("UNCHECKED_CAST")
-        val playlists = values[2] as List<PlaylistModel>
-        val settings = values[3] as com.example.data.model.UserSettings
-        val query = values[4] as String
-        val tab = values[5] as LibraryTab
-        val sort = values[6] as LibrarySortOption
-        val tagFilter = values[7] as String?
-        val scanning = values[8] as Boolean
-        val banner = values[9] as String?
+        val genres = values[2] as List<GenreEntity>
+        @Suppress("UNCHECKED_CAST")
+        val playlists = values[3] as List<PlaylistModel>
+        val settings = values[4] as UserSettings
+        val query = values[5] as String
+        val tab = values[6] as LibraryTab
+        val sort = values[7] as LibrarySortOption
+        val tagFilter = values[8] as String?
+        val genreFilter = values[9] as String?
+        val selectionMode = values[10] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val selectionIds = values[11] as Set<Long>
+        val scanning = values[12] as Boolean
+        val banner = values[13] as String?
 
         container.playbackController.refreshSongsInQueue(allSongs)
 
@@ -99,9 +121,11 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 song.title.contains(query, ignoreCase = true) ||
                 song.artist.contains(query, ignoreCase = true) ||
                 song.album.contains(query, ignoreCase = true) ||
-                song.tags.any { it.name.contains(query, ignoreCase = true) }
+                song.tags.any { it.name.contains(query, ignoreCase = true) } ||
+                song.genres.any { it.name.contains(query, ignoreCase = true) }
             val tagOk = tagFilter == null || song.tags.any { it.name.equals(tagFilter, ignoreCase = true) }
-            availOk && queryOk && tagOk
+            val genreOk = genreFilter == null || song.genres.any { it.name.equals(genreFilter, ignoreCase = true) }
+            availOk && queryOk && tagOk && genreOk
         }
 
         val sorted = when (sort) {
@@ -117,7 +141,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 name = albumName,
                 artist = grp.firstOrNull()?.albumArtist ?: "Unknown Artist",
                 artworkPath = grp.firstOrNull { it.artworkPath != null }?.artworkPath,
-                songs = grp.sortedBy { it.trackNumber }
+                songs = grp.sortedWith(compareBy<Song> { it.trackNumber }.thenBy { it.title.lowercase() })
             )
         }.sortedBy { it.name.lowercase() }
 
@@ -139,11 +163,15 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             artists = artists,
             formats = formats,
             allTags = tags,
+            allGenres = genres,
             manualPlaylists = playlists.filter { !it.isSmart },
             searchQuery = query,
             selectedTab = tab,
             sortOption = sort,
             selectedTagFilter = tagFilter,
+            selectedGenreFilter = genreFilter,
+            isSelectionMode = selectionMode,
+            selectedSongIds = selectionIds,
             showUnavailable = settings.showUnavailableTracks,
             isScanning = scanning,
             statusBanner = banner
@@ -154,11 +182,51 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         initialValue = LibraryUiState()
     )
 
+    fun observeAlbumSongs(albumName: String): Flow<List<Song>> =
+        container.musicRepository.observeAllSongs().map { all ->
+            all.filter { it.album.equals(albumName, ignoreCase = true) }
+                .sortedWith(compareBy<Song> { it.trackNumber }.thenBy { it.title.lowercase() })
+        }
+
+    fun observeAlbumDefaultGenres(albumName: String): Flow<List<GenreEntity>> =
+        container.genreRepository.observeAlbumDefaultGenres(albumName)
+
     fun setSearchQuery(value: String) { searchQuery.value = value }
     fun setTab(tab: LibraryTab) { selectedTab.value = tab }
     fun setSortOption(option: LibrarySortOption) { sortOption.value = option }
+
     fun setTagFilter(tagName: String?) {
         selectedTagFilter.value = if (selectedTagFilter.value == tagName) null else tagName
+    }
+
+    fun setGenreFilter(genreName: String?) {
+        selectedGenreFilter.value = if (selectedGenreFilter.value == genreName) null else genreName
+    }
+
+    fun startSelectionWithSong(songId: Long) {
+        isSelectionMode.value = true
+        selectedSongIds.value = selectedSongIds.value + songId
+    }
+
+    fun toggleSelectionMode() {
+        val next = !isSelectionMode.value
+        isSelectionMode.value = next
+        if (!next) selectedSongIds.value = emptySet()
+    }
+
+    fun toggleSongSelection(songId: Long) {
+        val current = selectedSongIds.value
+        selectedSongIds.value = if (songId in current) current - songId else current + songId
+    }
+
+    fun selectAllVisible() {
+        isSelectionMode.value = true
+        selectedSongIds.value = uiState.value.songs.map { it.id }.toSet()
+    }
+
+    fun clearSelection() {
+        isSelectionMode.value = false
+        selectedSongIds.value = emptySet()
     }
 
     fun scanDevice() {
@@ -209,6 +277,86 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleTagForSong(songId: Long, tagName: String) {
         viewModelScope.launch {
             container.tagRepository.toggleTagForSong(songId, tagName)
+        }
+    }
+
+    fun setSongGenres(songId: Long, genreNames: List<String>) {
+        viewModelScope.launch {
+            container.genreRepository.setSongGenresByNames(songId, genreNames, markAsUserEdited = true)
+            statusBanner.value = if (genreNames.isEmpty()) {
+                "Cleared genres for track."
+            } else {
+                "Updated genres (${genreNames.size})."
+            }
+        }
+    }
+
+    fun removeGenreFromSong(songId: Long, genreId: Long) {
+        viewModelScope.launch {
+            container.genreRepository.removeGenreFromSong(songId, genreId)
+        }
+    }
+
+    fun applyBulkGenres(genreNames: List<String>, replaceExisting: Boolean) {
+        val ids = selectedSongIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            container.genreRepository.applyGenresToSongsBulk(
+                songIds = ids,
+                genreNamesToAdd = genreNames,
+                replaceExisting = replaceExisting
+            )
+            statusBanner.value = "Updated genres for ${ids.size} track(s)."
+            clearSelection()
+        }
+    }
+
+    fun createCustomGenre(name: String, colorHex: Long) {
+        viewModelScope.launch {
+            when (val res = container.genreRepository.createCustomGenre(name, colorHex)) {
+                is GenreOperationResult.Success -> statusBanner.value = "Created genre '${res.genre.name}'."
+                is GenreOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun setAlbumDefaultGenres(
+        albumName: String,
+        genreNames: List<String>,
+        applyToTracksWithoutOverride: Boolean
+    ) {
+        viewModelScope.launch {
+            container.genreRepository.setAlbumDefaultGenres(
+                albumName = albumName,
+                genreNames = genreNames,
+                applyToTracksWithoutManualOverride = applyToTracksWithoutOverride
+            )
+            statusBanner.value = "Saved default genres for $albumName."
+        }
+    }
+
+    fun applyAlbumDefaultsToAllTracks(albumName: String, overwriteManualOverrides: Boolean) {
+        viewModelScope.launch {
+            container.genreRepository.applyAlbumDefaultsToAllAlbumTracks(albumName, overwriteManualOverrides)
+            statusBanner.value = if (overwriteManualOverrides) {
+                "Applied album default genres to all tracks in $albumName."
+            } else {
+                "Applied album default genres to unedited tracks in $albumName."
+            }
+        }
+    }
+
+    fun updateSongMetadata(
+        songId: Long,
+        title: String,
+        artist: String,
+        albumArtist: String,
+        album: String,
+        year: Int
+    ) {
+        viewModelScope.launch {
+            container.musicRepository.updateSongMetadata(songId, title, artist, albumArtist, album, year)
+            statusBanner.value = "Saved track metadata."
         }
     }
 
