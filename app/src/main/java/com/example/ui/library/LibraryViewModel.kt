@@ -3,6 +3,10 @@ package com.example.ui.library
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.analytics.DiscoveryEngine
+import com.example.analytics.DiscoverySnapshot
+import com.example.analytics.DuplicateDetector
+import com.example.analytics.DuplicateScanReport
 import com.example.core.AppContainer
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
@@ -24,6 +28,7 @@ enum class LibraryTab(val label: String) {
     SONGS("Songs"),
     ALBUMS("Albums"),
     ARTISTS("Artists"),
+    GENRES("Genres"),
     FORMATS("Formats")
 }
 
@@ -40,6 +45,12 @@ data class ArtistGroup(
     val songs: List<Song>
 )
 
+data class GenreBrowserGroup(
+    val genre: GenreEntity,
+    val songs: List<Song>,
+    val previewArtworks: List<String>
+)
+
 data class FormatGroup(
     val format: String,
     val songs: List<Song>
@@ -49,6 +60,7 @@ data class LibraryUiState(
     val songs: List<Song> = emptyList(),
     val albums: List<AlbumGroup> = emptyList(),
     val artists: List<ArtistGroup> = emptyList(),
+    val genreGroups: List<GenreBrowserGroup> = emptyList(),
     val formats: List<FormatGroup> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
     val allGenres: List<GenreEntity> = emptyList(),
@@ -157,10 +169,26 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             FormatGroup(format = fmt, songs = grp)
         }.sortedByDescending { it.songs.size }
 
+        val genreGroups = genres
+            .filter { g -> query.isBlank() || g.name.contains(query, ignoreCase = true) }
+            .map { genre ->
+                val genreSongs = allSongs.filter { song ->
+                    (settings.showUnavailableTracks || song.isAvailable) &&
+                        song.genres.any { it.id == genre.id }
+                }
+                GenreBrowserGroup(
+                    genre = genre,
+                    songs = genreSongs,
+                    previewArtworks = genreSongs.mapNotNull { it.artworkPath }.distinct().take(4)
+                )
+            }
+            .sortedWith(compareByDescending<GenreBrowserGroup> { it.songs.size }.thenBy { it.genre.name.lowercase() })
+
         LibraryUiState(
             songs = sorted,
             albums = albums,
             artists = artists,
+            genreGroups = genreGroups,
             formats = formats,
             allTags = tags,
             allGenres = genres,
@@ -190,6 +218,46 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     fun observeAlbumDefaultGenres(albumName: String): Flow<List<GenreEntity>> =
         container.genreRepository.observeAlbumDefaultGenres(albumName)
+
+    fun observeGenreSongs(genreId: Long): Flow<List<Song>> =
+        container.musicRepository.observeAllSongs().map { all ->
+            all.filter { song -> song.genres.any { it.id == genreId } }
+        }
+
+    val discoverySnapshot: StateFlow<DiscoverySnapshot> = combine(
+        container.musicRepository.observeAllSongs(),
+        container.database.listeningDao().observeAllSessions(),
+        container.database.lyricsDao().observeAllLyrics()
+    ) { allSongs, sessions, allLyrics ->
+        val lyricsIds = allLyrics.filter {
+            it.sourceType != com.example.data.database.entity.SongLyricsEntity.SOURCE_NONE &&
+                (!it.lyricsText.isNullOrBlank() || !it.associatedFileUri.isNullOrBlank())
+        }.map { it.songId }.toSet()
+        DiscoveryEngine.buildDiscoverySnapshot(
+            songs = allSongs,
+            sessions = sessions,
+            lyricsSongIds = lyricsIds
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = DiscoverySnapshot()
+    )
+
+    val duplicateReport: StateFlow<DuplicateScanReport> = container.musicRepository.observeAllSongs()
+        .map { DuplicateDetector.detect(it) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = DuplicateScanReport()
+        )
+
+    fun observeSongPlayCounts(): Flow<Map<Long, Int>> =
+        container.database.listeningDao().observeAllSessions().map { sessions ->
+            sessions.filter { it.songId != null }
+                .groupingBy { it.songId!! }
+                .eachCount()
+        }
 
     fun setSearchQuery(value: String) { searchQuery.value = value }
     fun setTab(tab: LibraryTab) { selectedTab.value = tab }
@@ -379,6 +447,18 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.musicRepository.deleteSongFromLibrary(songId)
             statusBanner.value = "Track removed from library (listening history preserved)."
+        }
+    }
+
+    fun toggleFavorite(songId: Long) {
+        viewModelScope.launch {
+            container.musicRepository.toggleFavorite(songId)
+        }
+    }
+
+    fun setSongRating(songId: Long, rating: Int) {
+        viewModelScope.launch {
+            container.musicRepository.setSongRating(songId, rating)
         }
     }
 

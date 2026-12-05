@@ -3,7 +3,9 @@ package com.example.ui.settings
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.backup.BackupPreview
 import com.example.backup.LibraryMaintenanceWorker
+import com.example.backup.RestoreMode
 import com.example.core.AppContainer
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
@@ -25,12 +27,15 @@ data class SettingsUiState(
     val allTags: List<TagEntity> = emptyList(),
     val allGenres: List<GenreEntity> = emptyList(),
     val genreUsageCounts: Map<Long, Int> = emptyMap(),
+    val pendingBackupPreview: BackupPreview? = null,
     val statusMessage: String? = null
 )
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
+    private var pendingBackupUri: Uri? = null
 
     val uiState: StateFlow<SettingsUiState> = combine(
         container.settingsRepository.userSettings,
@@ -39,6 +44,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.tagRepository.allTags,
         container.genreRepository.allGenres,
         container.genreRepository.allSongGenres,
+        pendingBackupPreview,
         statusMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -52,7 +58,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         val genres = values[4] as List<GenreEntity>
         @Suppress("UNCHECKED_CAST")
         val songGenres = values[5] as List<com.example.data.database.entity.SongGenreCrossRef>
-        val msg = values[6] as String?
+        val preview = values[6] as BackupPreview?
+        val msg = values[7] as String?
 
         val counts = songGenres.groupingBy { it.genreId }.eachCount()
 
@@ -63,6 +70,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             allTags = tags,
             allGenres = genres,
             genreUsageCounts = counts,
+            pendingBackupPreview = preview,
             statusMessage = msg
         )
     }.stateIn(
@@ -144,23 +152,70 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun mergeGenres(sourceGenreId: Long, targetGenreId: Long) {
+        viewModelScope.launch {
+            when (val res = container.genreRepository.mergeGenres(sourceGenreId, targetGenreId)) {
+                is GenreOperationResult.Success -> {
+                    statusMessage.value = "Merged genre into '${res.genre.name}'."
+                }
+                is GenreOperationResult.Error -> {
+                    statusMessage.value = res.message
+                }
+            }
+        }
+    }
+
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             try {
                 val count = container.backupManager.exportBackupToUri(uri)
-                statusMessage.value = "Backup exported ($count records saved)."
+                statusMessage.value = "Backup v3 exported ($count records saved)."
             } catch (e: Exception) {
                 statusMessage.value = "Export failed: ${e.message}"
             }
         }
     }
 
-    fun importBackup(uri: Uri) {
+    fun inspectBackupForRestore(uri: Uri) {
         viewModelScope.launch {
             try {
-                val res = container.backupManager.importBackupFromUri(uri)
+                val preview = container.backupManager.previewBackupFromUri(uri)
+                pendingBackupUri = uri
+                pendingBackupPreview.value = preview
+            } catch (e: Exception) {
+                pendingBackupUri = null
+                pendingBackupPreview.value = null
+                statusMessage.value = "Could not read backup file: ${e.message}"
+            }
+        }
+    }
+
+    fun confirmBackupRestore(mode: RestoreMode) {
+        val uri = pendingBackupUri ?: return
+        pendingBackupPreview.value = null
+        pendingBackupUri = null
+        viewModelScope.launch {
+            try {
+                val res = container.backupManager.importBackupFromUri(uri, mode)
                 statusMessage.value =
-                    "Restored ${res.playlistsRestored} playlists, ${res.genresRestored} genres, ${res.tagsRestored} tags, ${res.sessionsRestored} sessions, ${res.themesRestored} themes."
+                    "Restored ${res.playlistsRestored} playlists, ${res.genresRestored} genres, ${res.tagsRestored} tags, ${res.lyricsRestored} lyrics, ${res.journalsRestored} journal entries, ${res.sessionsRestored} sessions, ${res.overridesRestored} track ratings/edits, ${res.themesRestored} themes."
+            } catch (e: Exception) {
+                statusMessage.value = "Restore failed: ${e.message}"
+            }
+        }
+    }
+
+    fun cancelBackupRestore() {
+        pendingBackupUri = null
+        pendingBackupPreview.value = null
+    }
+
+    fun importBackup(uri: Uri, mode: RestoreMode = RestoreMode.MERGE) {
+        viewModelScope.launch {
+            try {
+                val res = container.backupManager.importBackupFromUri(uri, mode)
+                statusMessage.value =
+                    "Restored ${res.playlistsRestored} playlists, ${res.genresRestored} genres, ${res.tagsRestored} tags, ${res.lyricsRestored} lyrics, ${res.journalsRestored} journals, ${res.sessionsRestored} sessions, ${res.themesRestored} themes."
             } catch (e: Exception) {
                 statusMessage.value = "Restore failed: ${e.message}"
             }

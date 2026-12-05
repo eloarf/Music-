@@ -8,6 +8,8 @@ import com.example.data.database.AppDatabase
 import com.example.data.metadata.AudioMetadataReader
 import com.example.data.repository.AnalyticsRepository
 import com.example.data.repository.GenreRepository
+import com.example.data.repository.JournalRepository
+import com.example.data.repository.LyricsRepository
 import com.example.data.repository.MusicRepository
 import com.example.data.repository.PlaylistRepository
 import com.example.data.repository.SettingsRepository
@@ -19,9 +21,11 @@ class AppContainer(context: Context) {
     val database: AppDatabase = AppDatabase.create(context)
     val settingsRepository: SettingsRepository = SettingsRepository(context)
     val musicRepository: MusicRepository = MusicRepository(database.songDao())
-    val playlistRepository: PlaylistRepository = PlaylistRepository(database.playlistDao(), database.songDao())
+    val playlistRepository: PlaylistRepository = PlaylistRepository(database.playlistDao(), database.songDao(), database.listeningDao())
     val tagRepository: TagRepository = TagRepository(database.tagDao())
     val genreRepository: GenreRepository = GenreRepository(database.genreDao(), database.songDao())
+    val lyricsRepository: LyricsRepository = LyricsRepository(context, database.lyricsDao())
+    val journalRepository: JournalRepository = JournalRepository(context, database.journalDao())
     val analyticsRepository: AnalyticsRepository = AnalyticsRepository(
         listeningDao = database.listeningDao(),
         songDao = database.songDao(),

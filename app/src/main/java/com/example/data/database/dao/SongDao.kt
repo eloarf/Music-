@@ -85,6 +85,12 @@ interface SongDao {
     @Query("UPDATE songs SET isAvailable = :isAvailable WHERE id = :id")
     suspend fun setAvailability(id: Long, isAvailable: Boolean)
 
+    @Query("UPDATE songs SET rating = :rating WHERE id = :id")
+    suspend fun setRating(id: Long, rating: Int)
+
+    @Query("UPDATE songs SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun setFavorite(id: Long, isFavorite: Boolean)
+
     @Query("UPDATE songs SET isAvailable = 0 WHERE sourceType = 'MEDIASTORE' AND audioUri NOT IN (:presentUris)")
     suspend fun markMissingMediaStoreSongsUnavailable(presentUris: List<String>)
 

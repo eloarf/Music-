@@ -50,9 +50,12 @@ import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
+import com.example.playlists.SmartPlaylistEngine
+import com.example.playlists.SmartPlaylistRuleSet
 import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PlaylistPickerDialog
+import com.example.ui.components.SmartPlaylistRuleBuilderDialog
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
 import com.example.ui.components.SongRowItem
@@ -85,6 +88,7 @@ fun PlaylistDetailScreen(
 
     var sortMenuOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
+    var editRulesDialogOpen by remember { mutableStateOf(false) }
     var actionSong by remember { mutableStateOf<Song?>(null) }
     var genreDialogSong by remember { mutableStateOf<Song?>(null) }
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
@@ -114,19 +118,32 @@ fun PlaylistDetailScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = tokens.onBackground
                 )
+                val subtitle = when (pl?.playlistType) {
+                    PlaylistEntity.TYPE_SMART_TAG -> "Smart #Tags: ${pl.smartTagQuery ?: ""} · ${songs.size} tracks"
+                    PlaylistEntity.TYPE_SMART_RULES -> {
+                        val ruleDesc = SmartPlaylistEngine.decode(pl.smartRulesJson)
+                            ?.let { SmartPlaylistEngine.describeRuleSet(it) } ?: "Smart Rules"
+                        "$ruleDesc · ${songs.size} tracks"
+                    }
+                    else -> "${songs.size} tracks"
+                }
                 Text(
-                    text = if (pl?.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
-                        "Smart #Tags: ${pl.smartTagQuery ?: ""} · ${songs.size} tracks"
-                    } else {
-                        "${songs.size} tracks"
-                    },
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )
             }
             if (pl != null) {
-                IconButton(onClick = { renameDialogOpen = true }) {
-                    Icon(Icons.Default.Edit, contentDescription = "Rename playlist", tint = tokens.onBackground)
+                IconButton(
+                    onClick = {
+                        if (pl.playlistType == PlaylistEntity.TYPE_SMART_RULES) {
+                            editRulesDialogOpen = true
+                        } else {
+                            renameDialogOpen = true
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit playlist", tint = tokens.onBackground)
                 }
                 Box {
                     IconButton(onClick = { sortMenuOpen = true }) {
@@ -369,6 +386,21 @@ fun PlaylistDetailScreen(
             dismissButton = {
                 TextButton(onClick = { renameDialogOpen = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (editRulesDialogOpen && pl != null) {
+        SmartPlaylistRuleBuilderDialog(
+            initialName = pl.name,
+            initialDescription = pl.description,
+            initialRules = SmartPlaylistEngine.decode(pl.smartRulesJson) ?: SmartPlaylistRuleSet(),
+            availableGenres = allGenres,
+            availableTags = allTags,
+            isEdit = true,
+            onSave = { name, desc, rules ->
+                viewModel.updateSmartRulePlaylist(pl, name, desc, rules)
+            },
+            onDismiss = { editRulesDialogOpen = false }
         )
     }
 }

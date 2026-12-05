@@ -363,6 +363,28 @@ private fun WrappedTopArtistsAndTagsSlide(report: WrappedReport) {
                 }
             }
         }
+        if (report.topAlbums.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Top Albums", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            report.topAlbums.take(3).forEachIndexed { idx, album ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "#${idx + 1} ${album.name}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(FormatUtils.formatListeningTime(album.totalMs), color = tokens.secondary)
+                }
+            }
+        }
         if (report.topTags.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
             Text("Top Hashtags", style = MaterialTheme.typography.titleMedium)

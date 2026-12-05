@@ -9,18 +9,22 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.database.dao.GenreDao
+import com.example.data.database.dao.JournalDao
 import com.example.data.database.dao.ListeningDao
+import com.example.data.database.dao.LyricsDao
 import com.example.data.database.dao.PlaylistDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
 import com.example.data.database.entity.AlbumDefaultGenreEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongGenreCrossRef
+import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.database.entity.SongTagEntity
 import com.example.data.database.entity.TagEntity
 import com.example.genres.GenreCatalogue
@@ -38,9 +42,11 @@ import com.example.genres.GenreNormalizer
         SongGenreCrossRef::class,
         AlbumDefaultGenreEntity::class,
         ListeningSessionEntity::class,
-        DailyListeningSummaryEntity::class
+        DailyListeningSummaryEntity::class,
+        SongLyricsEntity::class,
+        JournalEntryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -49,6 +55,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
     abstract fun genreDao(): GenreDao
     abstract fun listeningDao(): ListeningDao
+    abstract fun lyricsDao(): LyricsDao
+    abstract fun journalDao(): JournalDao
 
     companion object {
         private const val DB_NAME = "personal_music.db"
@@ -237,13 +245,62 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `rating` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `isFavorite` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `playlists` ADD COLUMN `smartRulesJson` TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `song_lyrics` (
+                        `songId` INTEGER NOT NULL,
+                        `associatedFileUri` TEXT,
+                        `associatedFileName` TEXT,
+                        `lyricsText` TEXT,
+                        `isSynchronized` INTEGER NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `offsetMs` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`songId`),
+                        FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `journal_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `mood` TEXT,
+                        `tagsCsv` TEXT NOT NULL,
+                        `rating` INTEGER NOT NULL,
+                        `songId` INTEGER,
+                        `songTitleSnapshot` TEXT,
+                        `artistSnapshot` TEXT,
+                        `albumSnapshot` TEXT,
+                        `albumKey` TEXT,
+                        FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_entries_songId` ON `journal_entries` (`songId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_entries_createdAt` ON `journal_entries` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_entries_albumKey` ON `journal_entries` (`albumKey`)")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

@@ -37,3 +37,18 @@ object TagManagerRoute
 
 @Serializable
 object GenreManagerRoute
+
+@Serializable
+data class GenreDetailRoute(val genreId: Long)
+
+@Serializable
+data class LyricsRoute(val songId: Long = -1L)
+
+@Serializable
+object JournalRoute
+
+@Serializable
+object DiscoveryRoute
+
+@Serializable
+object DuplicatesRoute

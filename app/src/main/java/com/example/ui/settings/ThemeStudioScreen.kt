@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -61,6 +62,8 @@ import com.example.themes.AppThemeConfig
 import com.example.themes.ArtworkPresentation
 import com.example.themes.FontOption
 import com.example.themes.NowPlayingStyle
+import com.example.themes.PlaybackControlStyle
+import com.example.themes.PlaylistCardStyle
 import com.example.themes.ThemeFamily
 import com.example.themes.ThemePresets
 import com.example.ui.components.ThemedCard
@@ -138,6 +141,37 @@ fun ThemeStudioScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacing)
         ) {
+            // 0. Curated Collection (Featured 8 Presets)
+            item {
+                ThemedCard(containerColor = tokens.surfaceVariant) {
+                    Text("Curated Presets", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
+                    Text(
+                        "8 signature visual environments ready to use or remix.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThemePresets.curatedCollection.forEach { preset ->
+                            val isSelected = active.id == preset.id
+                            ThemePaletteCard(
+                                config = preset,
+                                isSelected = isSelected,
+                                onSelect = {
+                                    viewModel.selectTheme(preset.id)
+                                    draftTheme = preset.copy(presetOriginId = preset.id)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. Design Families & Ready-Made Palettes
             item {
                 ThemedCard {
@@ -180,7 +214,7 @@ fun ThemeStudioScreen(
                                 isSelected = isSelected,
                                 onSelect = {
                                     viewModel.selectTheme(preset.id)
-                                    draftTheme = preset
+                                    draftTheme = preset.copy(presetOriginId = preset.id)
                                 }
                             )
                         }
@@ -261,16 +295,34 @@ fun ThemeStudioScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Custom Theme Builder", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
                             Text("Preview changes live, then tap Save.", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
                         }
-                        OutlinedButton(
-                            onClick = { applyLiveDraft(viewModel, draftTheme) },
-                            shape = tokens.pillShape,
-                            modifier = Modifier.testTag("apply_live_draft_btn")
-                        ) {
-                            Text("Preview")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val originPreset = ThemePresets.findBuiltIn(draftTheme.presetOriginId ?: active.presetOriginId ?: active.id)
+                                ?: ThemePresets.findBuiltIn(active.family.let { fam -> ThemePresets.byFamily(fam).firstOrNull()?.id.orEmpty() })
+                            if (originPreset != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.selectTheme(originPreset.id)
+                                        draftTheme = originPreset.copy(presetOriginId = originPreset.id)
+                                    },
+                                    shape = tokens.pillShape,
+                                    modifier = Modifier.testTag("reset_preset_btn")
+                                ) {
+                                    Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reset")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { applyLiveDraft(viewModel, draftTheme) },
+                                shape = tokens.pillShape,
+                                modifier = Modifier.testTag("apply_live_draft_btn")
+                            ) {
+                                Text("Preview")
+                            }
                         }
                     }
 
@@ -453,6 +505,38 @@ fun ThemeStudioScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Playback Control Style", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PlaybackControlStyle.entries.forEach { ctrlStyle ->
+                            FilterChip(
+                                selected = draftTheme.playbackControlStyle == ctrlStyle,
+                                onClick = {
+                                    val updated = draftTheme.copy(playbackControlStyle = ctrlStyle)
+                                    draftTheme = updated
+                                    applyLiveDraft(viewModel, updated)
+                                },
+                                label = { Text(ctrlStyle.label) }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Playlist Card Style", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PlaylistCardStyle.entries.forEach { cardStyle ->
+                            FilterChip(
+                                selected = draftTheme.playlistCardStyle == cardStyle,
+                                onClick = {
+                                    val updated = draftTheme.copy(playlistCardStyle = cardStyle)
+                                    draftTheme = updated
+                                    applyLiveDraft(viewModel, updated)
+                                },
+                                label = { Text(cardStyle.label) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -551,10 +635,11 @@ fun ThemeStudioScreen(
 }
 
 private fun applyLiveDraft(viewModel: SettingsViewModel, draft: AppThemeConfig) {
+    val origin = draft.presetOriginId ?: if (draft.isBuiltIn) draft.id else null
     val id = if (draft.isBuiltIn) "live_preview_draft" else draft.id
     val name = if (draft.isBuiltIn) "${draft.name} (Draft)" else draft.name
     viewModel.saveCustomTheme(
-        draft.copy(id = id, name = name, isBuiltIn = false),
+        draft.copy(id = id, name = name, isBuiltIn = false, presetOriginId = origin),
         selectImmediately = true
     )
 }

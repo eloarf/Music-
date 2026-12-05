@@ -127,4 +127,36 @@ interface GenreDao {
             insertAlbumDefaultGenres(entries)
         }
     }
+
+    @Query("SELECT * FROM song_genres WHERE genreId = :genreId")
+    suspend fun getSongRefsForGenreOnce(genreId: Long): List<SongGenreCrossRef>
+
+    @Query("SELECT * FROM album_default_genres WHERE genreId = :genreId")
+    suspend fun getAlbumDefaultsForGenreOnce(genreId: Long): List<AlbumDefaultGenreEntity>
+
+    @Transaction
+    suspend fun mergeGenres(sourceGenreId: Long, targetGenreId: Long) {
+        if (sourceGenreId == targetGenreId) return
+        val sourceRefs = getSongRefsForGenreOnce(sourceGenreId)
+        if (sourceRefs.isNotEmpty()) {
+            attachGenresToSongs(
+                sourceRefs.map { ref ->
+                    SongGenreCrossRef(
+                        songId = ref.songId,
+                        genreId = targetGenreId,
+                        addedAt = ref.addedAt
+                    )
+                }
+            )
+        }
+        val sourceAlbumDefaults = getAlbumDefaultsForGenreOnce(sourceGenreId)
+        if (sourceAlbumDefaults.isNotEmpty()) {
+            insertAlbumDefaultGenres(
+                sourceAlbumDefaults.map { entry ->
+                    AlbumDefaultGenreEntity(albumKey = entry.albumKey, genreId = targetGenreId)
+                }
+            )
+        }
+        deleteGenreById(sourceGenreId)
+    }
 }

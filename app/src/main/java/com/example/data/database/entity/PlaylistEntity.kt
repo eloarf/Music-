@@ -16,11 +16,13 @@ data class PlaylistEntity(
     val smartTagQuery: String? = null,
     val smartMatchAll: Boolean = false,
     val artworkUri: String? = null,
-    val sortPreference: String = SORT_CUSTOM
+    val sortPreference: String = SORT_CUSTOM,
+    val smartRulesJson: String? = null
 ) {
     companion object {
         const val TYPE_MANUAL = "MANUAL"
         const val TYPE_SMART_TAG = "SMART_TAG"
+        const val TYPE_SMART_RULES = "SMART_RULES"
 
         const val SORT_CUSTOM = "CUSTOM_ORDER"
         const val SORT_TITLE_ASC = "TITLE_ASC"

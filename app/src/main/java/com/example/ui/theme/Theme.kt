@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.themes.AppThemeConfig
 import com.example.themes.ArtworkPresentation
+import com.example.themes.PlaybackControlStyle
+import com.example.themes.PlaylistCardStyle
 import com.example.themes.ThemeFamily
 import com.example.themes.ThemePresets
 
@@ -47,7 +49,9 @@ data class PersonalThemeTokens(
     val itemSpacing: Dp,
     val animDurationMs: Int,
     val displayFontFamily: FontFamily,
-    val bodyFontFamily: FontFamily
+    val bodyFontFamily: FontFamily,
+    val playbackControlStyle: PlaybackControlStyle,
+    val playlistCardStyle: PlaylistCardStyle
 )
 
 val LocalPersonalThemeTokens = staticCompositionLocalOf {
@@ -126,7 +130,9 @@ fun buildThemeTokens(config: AppThemeConfig): PersonalThemeTokens {
         itemSpacing = (10f * density).dp,
         animDurationMs = animDur,
         displayFontFamily = config.displayFont.toFontFamily(),
-        bodyFontFamily = config.bodyFont.toFontFamily()
+        bodyFontFamily = config.bodyFont.toFontFamily(),
+        playbackControlStyle = config.playbackControlStyle,
+        playlistCardStyle = config.playlistCardStyle
     )
 }
 

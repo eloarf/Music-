@@ -10,9 +10,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.HomeSections
 import com.example.data.model.RepeatModePref
 import com.example.data.model.UserSettings
 import com.example.themes.AppThemeConfig
+import com.example.themes.NowPlayingStyle
 import com.example.themes.ThemePresets
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -41,9 +43,23 @@ class SettingsRepository(private val context: Context) {
         val QUALIFIED_PLAY_MIN_SEC = intPreferencesKey("qualified_play_min_sec")
         val TRACK_HISTORY = booleanPreferencesKey("track_history")
         val SAF_FOLDER_URIS = stringSetPreferencesKey("saf_folder_uris")
+        val NOW_PLAYING_STYLE_OVERRIDE = stringPreferencesKey("now_playing_style_override")
+        val HOME_SECTIONS_ORDER = stringPreferencesKey("home_sections_order")
+        val HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        val rawOrder = prefs[Keys.HOME_SECTIONS_ORDER].orEmpty()
+        val parsedOrder = if (rawOrder.isBlank()) {
+            HomeSections.DEFAULT_ORDER
+        } else {
+            val saved = rawOrder.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val merged = (saved + HomeSections.DEFAULT_ORDER).distinct()
+            merged.filter { it in HomeSections.DEFAULT_ORDER }
+        }
+        val overrideStyle = prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE]?.let { raw ->
+            runCatching { NowPlayingStyle.valueOf(raw) }.getOrNull()
+        }
         UserSettings(
             activeThemeId = prefs[Keys.ACTIVE_THEME_ID] ?: ThemePresets.MinimalObsidian.id,
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
@@ -58,7 +74,10 @@ class SettingsRepository(private val context: Context) {
             showUnavailableTracks = prefs[Keys.SHOW_UNAVAILABLE_TRACKS] ?: true,
             qualifiedPlayMinSeconds = prefs[Keys.QUALIFIED_PLAY_MIN_SEC] ?: 30,
             trackListeningHistory = prefs[Keys.TRACK_HISTORY] ?: true,
-            safFolderUris = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet()
+            safFolderUris = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet(),
+            nowPlayingStyleOverride = overrideStyle,
+            homeSectionsOrder = parsedOrder,
+            hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet()
         )
     }
 
@@ -141,6 +160,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.QUALIFIED_PLAY_MIN_SEC] = next.qualifiedPlayMinSeconds
             prefs[Keys.TRACK_HISTORY] = next.trackListeningHistory
             prefs[Keys.SAF_FOLDER_URIS] = next.safFolderUris
+            if (next.nowPlayingStyleOverride == null) {
+                prefs.remove(Keys.NOW_PLAYING_STYLE_OVERRIDE)
+            } else {
+                prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE] = next.nowPlayingStyleOverride.name
+            }
+            prefs[Keys.HOME_SECTIONS_ORDER] = next.homeSectionsOrder.joinToString(",")
+            prefs[Keys.HIDDEN_HOME_SECTIONS] = next.hiddenHomeSections
         }
     }
 }

@@ -5,7 +5,42 @@ import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.TagEntity
+import com.example.themes.NowPlayingStyle
 import kotlinx.serialization.Serializable
+
+object HomeSections {
+    const val CONTINUE_LISTENING = "continue_listening"
+    const val RECENTLY_PLAYED = "recently_played"
+    const val FAVORITES = "favorites"
+    const val RECENTLY_ADDED = "recently_added"
+    const val MY_PLAYLISTS = "my_playlists"
+    const val REDISCOVER = "rediscover"
+    const val RECENT_JOURNAL = "recent_journal"
+    const val HASHTAG_MIXES = "hashtag_mixes"
+
+    val DEFAULT_ORDER: List<String> = listOf(
+        CONTINUE_LISTENING,
+        RECENTLY_PLAYED,
+        FAVORITES,
+        RECENTLY_ADDED,
+        MY_PLAYLISTS,
+        REDISCOVER,
+        RECENT_JOURNAL,
+        HASHTAG_MIXES
+    )
+
+    fun labelFor(id: String): String = when (id) {
+        CONTINUE_LISTENING -> "Continue Listening"
+        RECENTLY_PLAYED -> "Recently Played"
+        FAVORITES -> "Favourite Songs"
+        RECENTLY_ADDED -> "Recently Added"
+        MY_PLAYLISTS -> "My Playlists"
+        REDISCOVER -> "Rediscover"
+        RECENT_JOURNAL -> "Recent Journal Entries"
+        HASHTAG_MIXES -> "Hashtag Mixes"
+        else -> id
+    }
+}
 
 data class Song(
     val id: Long,
@@ -28,6 +63,8 @@ data class Song(
     val sourceType: String,
     val genresEditedByUser: Boolean = false,
     val metadataEditedByUser: Boolean = false,
+    val rating: Int = 0,
+    val isFavorite: Boolean = false,
     val tags: List<TagEntity> = emptyList(),
     val genres: List<GenreEntity> = emptyList()
 )
@@ -56,6 +93,8 @@ fun SongEntity.toDomain(
     sourceType = sourceType,
     genresEditedByUser = genresEditedByUser,
     metadataEditedByUser = metadataEditedByUser,
+    rating = rating,
+    isFavorite = isFavorite,
     tags = tags,
     genres = genres
 )
@@ -68,7 +107,11 @@ data class PlaylistModel(
     val id: Long get() = entity.id
     val name: String get() = entity.name
     val description: String get() = entity.description
-    val isSmart: Boolean get() = entity.playlistType == PlaylistEntity.TYPE_SMART_TAG
+    val isSmart: Boolean
+        get() = entity.playlistType == PlaylistEntity.TYPE_SMART_TAG ||
+            entity.playlistType == PlaylistEntity.TYPE_SMART_RULES
+    val isRuleSmart: Boolean
+        get() = entity.playlistType == PlaylistEntity.TYPE_SMART_RULES
     val smartTags: List<String>
         get() = entity.smartTagQuery
             ?.split(",")
@@ -103,7 +146,10 @@ data class UserSettings(
     val showUnavailableTracks: Boolean = true,
     val qualifiedPlayMinSeconds: Int = 30,
     val trackListeningHistory: Boolean = true,
-    val safFolderUris: Set<String> = emptySet()
+    val safFolderUris: Set<String> = emptySet(),
+    val nowPlayingStyleOverride: NowPlayingStyle? = null,
+    val homeSectionsOrder: List<String> = HomeSections.DEFAULT_ORDER,
+    val hiddenHomeSections: Set<String> = emptySet()
 )
 
 data class GenreAnalyticsStat(
@@ -149,6 +195,7 @@ data class ListeningStatsSummary(
     val currentStreakDays: Int = 0,
     val topSongs: List<TopEntityStat> = emptyList(),
     val topArtists: List<TopEntityStat> = emptyList(),
+    val topAlbums: List<TopEntityStat> = emptyList(),
     val topGenres: List<TopEntityStat> = emptyList(),
     val genreBreakdown: List<GenreAnalyticsStat> = emptyList(),
     val genreTrendLabels: List<String> = emptyList(),

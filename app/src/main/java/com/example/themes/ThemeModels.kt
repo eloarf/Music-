@@ -18,7 +18,10 @@ enum class NowPlayingStyle(val label: String) {
     MODERN_ART("Modern Art Card"),
     CASSETTE_DECK("Cassette Deck"),
     VINYL_DISC("Spinning Vinyl"),
-    BRUTALIST_POSTER("Brutalist Poster")
+    BRUTALIST_POSTER("Brutalist Poster"),
+    ELECTRIC_PLAYGROUND("Electric Playground"),
+    MINIMAL("Minimal Clean"),
+    IMMERSIVE_ARTWORK("Immersive Artwork")
 }
 
 @Serializable
@@ -27,6 +30,22 @@ enum class ArtworkPresentation(val label: String) {
     CIRCLE_VINYL("Circular Disc"),
     SHARP_EDITORIAL("Sharp Editorial"),
     TILTING_STACK("Layered Frame")
+}
+
+@Serializable
+enum class PlaybackControlStyle(val label: String) {
+    PILL("Soft Pill"),
+    COMPACT_MINIMAL("Clean Minimal"),
+    BOLD_NEOBRUTAL("Bold Frame"),
+    RETRO_HARDWARE("Retro Deck")
+}
+
+@Serializable
+enum class PlaylistCardStyle(val label: String) {
+    STANDARD_CARD("Standard Card"),
+    BOLD_POSTER("Bold Poster"),
+    COMPACT_ROW("Compact Strip"),
+    GALLERY_TILE("Gallery Frame")
 }
 
 @Serializable
@@ -62,5 +81,8 @@ data class AppThemeConfig(
     val densityScale: Float,
     val animationIntensity: Float,
     val nowPlayingStyle: NowPlayingStyle,
-    val artworkPresentation: ArtworkPresentation
+    val artworkPresentation: ArtworkPresentation,
+    val presetOriginId: String? = null,
+    val playbackControlStyle: PlaybackControlStyle = PlaybackControlStyle.PILL,
+    val playlistCardStyle: PlaylistCardStyle = PlaylistCardStyle.STANDARD_CARD
 )

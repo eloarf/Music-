@@ -18,7 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -26,6 +26,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,9 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.PlaylistModel
+import com.example.playlists.SmartPlaylistEngine
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SmartPlaylistRuleBuilderDialog
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 
@@ -57,6 +60,7 @@ fun PlaylistsScreen(
     val tokens = LocalPersonalThemeTokens.current
 
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showSmartRulesDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<PlaylistModel?>(null) }
 
     Scaffold(
@@ -88,17 +92,35 @@ fun PlaylistsScreen(
             verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Playlists & Smart Mixes",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = tokens.onBackground
-                    )
-                    Text(
-                        text = "Build manual lists or hashtag-driven smart playlists that update automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedText
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Playlists & Smart Mixes",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = tokens.onBackground
+                        )
+                        Text(
+                            text = "Build manual lists, #hashtag mixes, or rule-based smart playlists.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showSmartRulesDialog = true },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("create_smart_rules_btn")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Rules")
+                    }
                 }
             }
 
@@ -106,15 +128,26 @@ fun PlaylistsScreen(
                 item {
                     EmptyStateCard(
                         title = "No playlists yet",
-                        subtitle = "Create a manual playlist or a #hashtag smart playlist to group your tracks.",
+                        subtitle = "Create a manual playlist, a #hashtag smart playlist, or a multi-rule smart playlist.",
                         actionLabel = "Create Playlist",
                         onAction = { showCreateDialog = true }
                     )
                 }
             } else {
                 items(state.playlists, key = { it.id }) { pl ->
+                    val cardBg = when (tokens.playlistCardStyle) {
+                        com.example.themes.PlaylistCardStyle.BOLD_POSTER -> tokens.primary.copy(alpha = 0.14f)
+                        com.example.themes.PlaylistCardStyle.GALLERY_TILE -> tokens.surfaceVariant
+                        else -> tokens.surface
+                    }
+                    val artSize = when (tokens.playlistCardStyle) {
+                        com.example.themes.PlaylistCardStyle.COMPACT_ROW -> 44.dp
+                        com.example.themes.PlaylistCardStyle.BOLD_POSTER -> 68.dp
+                        else -> 56.dp
+                    }
                     ThemedCard(
                         onClick = { onOpenPlaylist(pl.id) },
+                        containerColor = cardBg,
                         modifier = Modifier.testTag("playlist_card_${pl.id}")
                     ) {
                         Row(
@@ -124,7 +157,7 @@ fun PlaylistsScreen(
                             ArtworkImage(
                                 artworkPath = pl.previewArtworkPath,
                                 title = pl.name,
-                                size = 56.dp
+                                size = artSize
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -154,7 +187,7 @@ fun PlaylistsScreen(
                                                 )
                                                 Spacer(modifier = Modifier.width(3.dp))
                                                 Text(
-                                                    text = "SMART",
+                                                    text = if (pl.isRuleSmart) "RULES" else "SMART",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = tokens.primary
                                                 )
@@ -162,10 +195,13 @@ fun PlaylistsScreen(
                                         }
                                     }
                                 }
-                                val sub = if (pl.isSmart) {
-                                    "${pl.songCount} tracks · ${pl.smartTags.joinToString(" ") { "#$it" }}"
-                                } else {
-                                    "${pl.songCount} tracks"
+                                val sub = when {
+                                    pl.isRuleSmart -> {
+                                        val rules = SmartPlaylistEngine.decode(pl.entity.smartRulesJson)
+                                        "${pl.songCount} tracks · ${rules?.let { SmartPlaylistEngine.describeRuleSet(it) } ?: "Rules"}"
+                                    }
+                                    pl.isSmart -> "${pl.songCount} tracks · ${pl.smartTags.joinToString(" ") { "#$it" }}"
+                                    else -> "${pl.songCount} tracks"
                                 }
                                 Text(
                                     text = sub,
@@ -200,6 +236,17 @@ fun PlaylistsScreen(
                 viewModel.createSmartPlaylist(name, desc, tags, matchAll)
             },
             onDismiss = { showCreateDialog = false }
+        )
+    }
+
+    if (showSmartRulesDialog) {
+        SmartPlaylistRuleBuilderDialog(
+            availableGenres = state.allGenres,
+            availableTags = state.allTags,
+            onSave = { name, desc, rules ->
+                viewModel.createSmartRulePlaylist(name, desc, rules)
+            },
+            onDismiss = { showSmartRulesDialog = false }
         )
     }
 

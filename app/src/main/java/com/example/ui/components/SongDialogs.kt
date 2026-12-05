@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
@@ -55,10 +56,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
+import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.ui.theme.LocalPersonalThemeTokens
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,7 +78,8 @@ fun SongActionBottomSheet(
     onShowDetails: () -> Unit,
     onDeleteFromLibrary: () -> Unit,
     extraPlaylistActionLabel: String? = null,
-    onExtraPlaylistAction: (() -> Unit)? = null
+    onExtraPlaylistAction: (() -> Unit)? = null,
+    onOpenLyrics: (() -> Unit)? = null
 ) {
     val tokens = LocalPersonalThemeTokens.current
     ModalBottomSheet(
@@ -140,6 +146,15 @@ fun SongActionBottomSheet(
                 leadingContent = { Icon(Icons.Default.Tag, contentDescription = null) },
                 modifier = Modifier.clickable { onDismiss(); onManageTags() }
             )
+            if (onOpenLyrics != null) {
+                ListItem(
+                    headlineContent = { Text("Lyrics & Sync") },
+                    leadingContent = { Icon(Icons.Default.Lyrics, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable { onDismiss(); onOpenLyrics() }
+                        .testTag("sheet_lyrics_btn")
+                )
+            }
             ListItem(
                 headlineContent = { Text("Song Details & Metadata") },
                 leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
@@ -427,6 +442,8 @@ fun SongDetailsDialog(
     song: Song,
     onEditGenres: (() -> Unit)? = null,
     onSaveMetadata: ((title: String, artist: String, albumArtist: String, album: String, year: Int) -> Unit)? = null,
+    journalEntries: List<JournalEntryEntity> = emptyList(),
+    onWriteJournal: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
@@ -560,6 +577,62 @@ fun SongDetailsDialog(
                                     text = "#${tag.name}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.accent
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Journal Memories (${journalEntries.size})", style = MaterialTheme.typography.labelLarge)
+                        if (onWriteJournal != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onWriteJournal()
+                                },
+                                shape = tokens.pillShape,
+                                modifier = Modifier.testTag("details_write_journal_btn")
+                            ) {
+                                Text("Add Note")
+                            }
+                        }
+                    }
+                    if (journalEntries.isEmpty()) {
+                        Text(
+                            text = "No journal entries linked to this song yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    } else {
+                        val fmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
+                        journalEntries.take(5).forEach { entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(tokens.cardShape)
+                                    .background(tokens.surfaceVariant)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = listOfNotNull(
+                                        fmt.format(Date(entry.createdAt)),
+                                        entry.mood
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.primary
+                                )
+                                if (entry.title.isNotBlank()) {
+                                    Text(entry.title, style = MaterialTheme.typography.labelMedium)
+                                }
+                                Text(
+                                    text = entry.content,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3
                                 )
                             }
                         }

@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.genres.GenreNormalizer
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -21,7 +22,8 @@ data class ExtractedAudioMetadata(
     val year: Int,
     val artworkPath: String?,
     val fileSizeBytes: Long,
-    val audioFormat: String
+    val audioFormat: String,
+    val contentHash: String? = null
 )
 
 class AudioMetadataReader(private val context: Context) {
@@ -37,7 +39,8 @@ class AudioMetadataReader(private val context: Context) {
         fallbackAlbum: String? = null,
         fallbackDurationMs: Long = 0L,
         fallbackSizeBytes: Long = 0L,
-        fallbackMimeType: String? = null
+        fallbackMimeType: String? = null,
+        computeHash: Boolean = true
     ): ExtractedAudioMetadata {
         var displayName = fallbackTitle ?: "Unknown Track"
         var sizeBytes = fallbackSizeBytes
@@ -114,6 +117,7 @@ class AudioMetadataReader(private val context: Context) {
         val cachedArtworkPath = embeddedArt?.let { bytes ->
             cacheArtworkBytes(uri.toString(), bytes)
         }
+        val hash = if (computeHash) computeContentHash(uri) else null
 
         return ExtractedAudioMetadata(
             fileName = cleanFileName,
@@ -127,8 +131,28 @@ class AudioMetadataReader(private val context: Context) {
             year = resolvedYear,
             artworkPath = cachedArtworkPath,
             fileSizeBytes = sizeBytes,
-            audioFormat = resolvedFormat
+            audioFormat = resolvedFormat,
+            contentHash = hash
         )
+    }
+
+    fun computeContentHash(uri: Uri): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(uri)?.use { raw ->
+                BufferedInputStream(raw, 65536).use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+            } ?: return null
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun cacheArtworkBytes(uriKey: String, bytes: ByteArray): String? {

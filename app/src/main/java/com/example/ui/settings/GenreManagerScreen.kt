@@ -65,6 +65,9 @@ import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 import com.example.ui.theme.ThemeColorSwatches
 
+import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material3.RadioButton
+
 private enum class GenreManagerTab(val label: String) {
     CUSTOM("Custom Genres"),
     ACTIVE("Library Genres"),
@@ -75,7 +78,8 @@ private enum class GenreManagerTab(val label: String) {
 @Composable
 fun GenreManagerScreen(
     viewModel: SettingsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenGenre: (Long) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
@@ -86,6 +90,7 @@ fun GenreManagerScreen(
     var newGenreName by remember { mutableStateOf("") }
     var selectedColor by remember { mutableLongStateOf(ThemeColorSwatches.primaries.first()) }
     var renameTarget by remember { mutableStateOf<GenreEntity?>(null) }
+    var mergeTarget by remember { mutableStateOf<GenreEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<GenreEntity?>(null) }
 
     val customGenres = remember(state.allGenres, searchQuery) {
@@ -271,7 +276,10 @@ fun GenreManagerScreen(
                             GenreManagerRow(
                                 genre = genre,
                                 songCount = state.genreUsageCounts[genre.id] ?: 0,
+                                canMerge = state.allGenres.size > 1,
+                                onOpen = { onOpenGenre(genre.id) },
                                 onEdit = { renameTarget = genre },
+                                onMerge = { mergeTarget = genre },
                                 onDelete = { deleteTarget = genre }
                             )
                         }
@@ -291,7 +299,10 @@ fun GenreManagerScreen(
                             GenreManagerRow(
                                 genre = genre,
                                 songCount = state.genreUsageCounts[genre.id] ?: 0,
+                                canMerge = state.allGenres.size > 1,
+                                onOpen = { onOpenGenre(genre.id) },
                                 onEdit = { renameTarget = genre },
+                                onMerge = { mergeTarget = genre },
                                 onDelete = { deleteTarget = genre }
                             )
                         }
@@ -397,6 +408,71 @@ fun GenreManagerScreen(
         )
     }
 
+    mergeTarget?.let { source ->
+        val candidates = remember(state.allGenres, source) {
+            state.allGenres.filter { it.id != source.id }
+        }
+        var selectedDestinationId by remember(source) {
+            mutableLongStateOf(candidates.firstOrNull()?.id ?: -1L)
+        }
+        AlertDialog(
+            onDismissRequest = { mergeTarget = null },
+            title = { Text("Merge '${source.name}'") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Move all tracks and album defaults from '${source.name}' into the chosen genre. '${source.name}' will then be removed without losing any songs or listening history.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText
+                    )
+                    LazyColumn(
+                        modifier = Modifier.height(220.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(candidates, key = { it.id }) { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedDestinationId = target.id }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selectedDestinationId == target.id,
+                                    onClick = { selectedDestinationId = target.id }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(target.colorHex.toInt()))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${target.name} (${state.genreUsageCounts[target.id] ?: 0})",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = selectedDestinationId > 0L,
+                    onClick = {
+                        viewModel.mergeGenres(source.id, selectedDestinationId)
+                        mergeTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_merge_genre_btn")
+                ) { Text("Merge") }
+            },
+            dismissButton = {
+                TextButton(onClick = { mergeTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
@@ -424,11 +500,14 @@ fun GenreManagerScreen(
 private fun GenreManagerRow(
     genre: GenreEntity,
     songCount: Int,
+    canMerge: Boolean,
+    onOpen: () -> Unit,
     onEdit: () -> Unit,
+    onMerge: () -> Unit,
     onDelete: () -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    ThemedCard {
+    ThemedCard(onClick = onOpen) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -447,6 +526,15 @@ private fun GenreManagerRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )
+            }
+            if (canMerge) {
+                IconButton(onClick = onMerge) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.CallMerge,
+                        contentDescription = "Merge ${genre.name}",
+                        tint = tokens.primary
+                    )
+                }
             }
             IconButton(onClick = onEdit) {
                 Icon(Icons.Default.Edit, contentDescription = "Rename ${genre.name}", tint = tokens.onSurface)

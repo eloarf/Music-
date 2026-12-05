@@ -3,10 +3,12 @@ package com.example.ui.playlists
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
+import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
+import com.example.playlists.SmartPlaylistRuleSet
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -16,16 +18,18 @@ import kotlinx.coroutines.launch
 
 data class PlaylistsUiState(
     val playlists: List<PlaylistModel> = emptyList(),
-    val allTags: List<TagEntity> = emptyList()
+    val allTags: List<TagEntity> = emptyList(),
+    val allGenres: List<GenreEntity> = emptyList()
 )
 
 class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
 
     val uiState: StateFlow<PlaylistsUiState> = combine(
         container.playlistRepository.observePlaylistsWithCounts(),
-        container.tagRepository.allTags
-    ) { playlists, tags ->
-        PlaylistsUiState(playlists = playlists, allTags = tags)
+        container.tagRepository.allTags,
+        container.genreRepository.allGenres
+    ) { playlists, tags, genres ->
+        PlaylistsUiState(playlists = playlists, allTags = tags, allGenres = genres)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -48,6 +52,23 @@ class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             tags.forEach { container.tagRepository.createOrGetTag(it) }
             container.playlistRepository.createSmartPlaylist(name, description, tags, matchAll)
+        }
+    }
+
+    fun createSmartRulePlaylist(name: String, description: String, ruleSet: SmartPlaylistRuleSet) {
+        viewModelScope.launch {
+            container.playlistRepository.createSmartRulePlaylist(name, description, ruleSet)
+        }
+    }
+
+    fun updateSmartRulePlaylist(
+        playlist: PlaylistEntity,
+        name: String,
+        description: String,
+        ruleSet: SmartPlaylistRuleSet
+    ) {
+        viewModelScope.launch {
+            container.playlistRepository.updateSmartRulePlaylist(playlist, name, description, ruleSet)
         }
     }
 

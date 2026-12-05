@@ -20,8 +20,11 @@ import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.data.model.TopEntityStat
 import com.example.data.model.toDomain
+import com.example.playlists.SmartPlaylistEngine
+import com.example.playlists.SmartPlaylistRuleSet
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -74,20 +77,43 @@ class MusicRepository(private val songDao: SongDao) {
     suspend fun markSongAvailability(id: Long, isAvailable: Boolean) {
         songDao.setAvailability(id, isAvailable)
     }
+
+    suspend fun setSongRating(id: Long, rating: Int) {
+        songDao.setRating(id, rating.coerceIn(0, 5))
+    }
+
+    suspend fun setSongFavorite(id: Long, isFavorite: Boolean) {
+        songDao.setFavorite(id, isFavorite)
+    }
+
+    suspend fun toggleFavorite(id: Long): Boolean {
+        val current = songDao.getSongById(id) ?: return false
+        val next = !current.isFavorite
+        songDao.setFavorite(id, next)
+        return next
+    }
 }
 
 class PlaylistRepository(
     private val playlistDao: PlaylistDao,
-    private val songDao: SongDao
+    private val songDao: SongDao,
+    private val listeningDao: ListeningDao? = null
 ) {
+    private val sessionsFlow: Flow<List<ListeningSessionEntity>> =
+        listeningDao?.observeAllSessions() ?: flowOf(emptyList())
+
     fun observePlaylists(): Flow<List<PlaylistModel>> = combine(
         playlistDao.observeAllPlaylists(),
-        songDao.observeAllSongsWithRelations()
-    ) { playlists, allSongs ->
+        songDao.observeAllSongsWithRelations(),
+        sessionsFlow
+    ) { playlists, allSongs, sessions ->
         val songs = allSongs.map { it.song.toDomain(it.tags, it.genres) }
+        val playStats = SmartPlaylistEngine.buildPlayStatsMap(sessions)
         playlists.map { playlist ->
-            if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
-                val matched = matchSmartSongs(playlist, songs)
+            if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG ||
+                playlist.playlistType == PlaylistEntity.TYPE_SMART_RULES
+            ) {
+                val matched = matchSmartSongs(playlist, songs, playStats)
                 PlaylistModel(
                     entity = playlist,
                     songCount = matched.size,
@@ -102,13 +128,17 @@ class PlaylistRepository(
     fun observePlaylistsWithCounts(): Flow<List<PlaylistModel>> = combine(
         playlistDao.observeAllPlaylists(),
         songDao.observeAllSongsWithRelations(),
-        observeAllManualEntriesFlow()
-    ) { playlists, allSongs, manualMap ->
+        observeAllManualEntriesFlow(),
+        sessionsFlow
+    ) { playlists, allSongs, manualMap, sessions ->
         val songs = allSongs.map { it.song.toDomain(it.tags, it.genres) }
         val songsById = songs.associateBy { it.id }
+        val playStats = SmartPlaylistEngine.buildPlayStatsMap(sessions)
         playlists.map { playlist ->
-            if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
-                val matched = matchSmartSongs(playlist, songs)
+            if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG ||
+                playlist.playlistType == PlaylistEntity.TYPE_SMART_RULES
+            ) {
+                val matched = matchSmartSongs(playlist, songs, playStats)
                 PlaylistModel(
                     entity = playlist,
                     songCount = matched.size,
@@ -139,12 +169,16 @@ class PlaylistRepository(
     fun observeSongsForPlaylist(playlistId: Long): Flow<List<Song>> = combine(
         playlistDao.observePlaylistById(playlistId),
         playlistDao.observeSongsInPlaylist(playlistId),
-        songDao.observeAllSongsWithRelations()
-    ) { playlist, manualSongs, allSongs ->
+        songDao.observeAllSongsWithRelations(),
+        sessionsFlow
+    ) { playlist, manualSongs, allSongs, sessions ->
         if (playlist == null) return@combine emptyList()
         val domainById = allSongs.associate { it.song.id to it.song.toDomain(it.tags, it.genres) }
-        val baseSongs = if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
-            matchSmartSongs(playlist, domainById.values.toList())
+        val playStats = SmartPlaylistEngine.buildPlayStatsMap(sessions)
+        val baseSongs = if (playlist.playlistType == PlaylistEntity.TYPE_SMART_TAG ||
+            playlist.playlistType == PlaylistEntity.TYPE_SMART_RULES
+        ) {
+            matchSmartSongs(playlist, domainById.values.toList(), playStats)
         } else {
             manualSongs.mapNotNull { domainById[it.id] }
         }
@@ -188,6 +222,41 @@ class PlaylistRepository(
         )
     }
 
+    suspend fun createSmartRulePlaylist(
+        name: String,
+        description: String,
+        ruleSet: SmartPlaylistRuleSet
+    ): Long {
+        val now = System.currentTimeMillis()
+        return playlistDao.insertPlaylist(
+            PlaylistEntity(
+                name = name.trim(),
+                description = description.trim(),
+                createdAt = now,
+                modifiedAt = now,
+                playlistType = PlaylistEntity.TYPE_SMART_RULES,
+                smartRulesJson = SmartPlaylistEngine.encode(ruleSet)
+            )
+        )
+    }
+
+    suspend fun updateSmartRulePlaylist(
+        playlist: PlaylistEntity,
+        name: String,
+        description: String,
+        ruleSet: SmartPlaylistRuleSet
+    ) {
+        playlistDao.updatePlaylist(
+            playlist.copy(
+                name = name.trim(),
+                description = description.trim(),
+                modifiedAt = System.currentTimeMillis(),
+                playlistType = PlaylistEntity.TYPE_SMART_RULES,
+                smartRulesJson = SmartPlaylistEngine.encode(ruleSet)
+            )
+        )
+    }
+
     suspend fun updatePlaylist(playlist: PlaylistEntity) {
         playlistDao.updatePlaylist(playlist.copy(modifiedAt = System.currentTimeMillis()))
     }
@@ -217,7 +286,15 @@ class PlaylistRepository(
         playlistDao.reorderPlaylist(playlistId, orderedSongIds)
     }
 
-    private fun matchSmartSongs(playlist: PlaylistEntity, songs: List<Song>): List<Song> {
+    private fun matchSmartSongs(
+        playlist: PlaylistEntity,
+        songs: List<Song>,
+        playStats: Map<Long, com.example.playlists.SongPlayStats>
+    ): List<Song> {
+        if (playlist.playlistType == PlaylistEntity.TYPE_SMART_RULES) {
+            val rules = SmartPlaylistEngine.decode(playlist.smartRulesJson) ?: return emptyList()
+            return SmartPlaylistEngine.evaluate(rules, songs, playStats)
+        }
         val requiredTags = playlist.smartTagQuery
             ?.split(",")
             ?.map { it.trim().removePrefix("#").lowercase() }
@@ -362,6 +439,28 @@ class AnalyticsRepository(
                 .sortedByDescending { it.totalMs }
                 .take(8)
 
+            val topAlbums = sessions
+                .mapNotNull { session ->
+                    val song = session.songId?.let { songsById[it]?.song }
+                    val albumName = song?.album?.takeIf { it.isNotBlank() && it != "Unknown Album" }
+                        ?: return@mapNotNull null
+                    albumName to session
+                }
+                .groupBy({ it.first }, { it.second })
+                .map { (albumName, group) ->
+                    val firstSong = group.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.song } }
+                    val art = group.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.song?.artworkPath } }
+                    TopEntityStat(
+                        name = albumName,
+                        subtitle = "${firstSong?.albumArtist ?: firstSong?.artist ?: "Unknown Artist"} · ${group.map { it.songTitleSnapshot }.toSet().size} tracks",
+                        playCount = group.count { it.completionStatus != ListeningSessionEntity.STATUS_SKIPPED }.coerceAtLeast(1),
+                        totalMs = group.sumOf { it.actualListenedMs },
+                        artworkPath = art
+                    )
+                }
+                .sortedByDescending { it.totalMs }
+                .take(8)
+
             // Fractional multi-genre breakdown (no double counting + Unclassified bucket in analytics only)
             val genreBreakdown = GenreAnalyticsCalculator.computeBreakdown(
                 sessions = sessions,
@@ -420,6 +519,7 @@ class AnalyticsRepository(
                 currentStreakDays = streak,
                 topSongs = topSongs,
                 topArtists = topArtists,
+                topAlbums = topAlbums,
                 topGenres = topGenres,
                 genreBreakdown = genreBreakdown,
                 genreTrendLabels = trendLabels,

@@ -18,27 +18,40 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.backup.BackupPreview
+import com.example.backup.RestoreMode
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun SettingsScreen(
@@ -48,6 +61,9 @@ fun SettingsScreen(
     onOpenThemeStudio: () -> Unit,
     onOpenGenreManager: () -> Unit,
     onOpenTagManager: () -> Unit,
+    onOpenJournal: () -> Unit = {},
+    onOpenDiscovery: () -> Unit = {},
+    onOpenDuplicates: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
 ) {
@@ -173,6 +189,80 @@ fun SettingsScreen(
             }
         }
 
+        // Music Journal Card
+        item {
+            ThemedCard(
+                onClick = onOpenJournal,
+                modifier = Modifier.testTag("settings_journal_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.EditNote, contentDescription = null, tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Music Journal", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Offline notebook, moods, memories & calendar",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+        }
+
+        // Offline Discovery & Duplicate Inspector
+        item {
+            ThemedCard(
+                onClick = onOpenDiscovery,
+                modifier = Modifier.testTag("settings_discovery_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Explore, contentDescription = null, tint = tokens.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Offline Discovery", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Rediscover dormant tracks, forgotten favorites & missing metadata",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+        }
+
+        item {
+            ThemedCard(
+                onClick = onOpenDuplicates,
+                modifier = Modifier.testTag("settings_duplicates_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Duplicate & Version Inspector", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Compare SHA-256 content duplicates vs remasters safely",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+        }
+
         // Playback & Audio
         item {
             ThemedCard {
@@ -277,10 +367,10 @@ fun SettingsScreen(
         // Backup & Restore
         item {
             ThemedCard {
-                Text("Offline Backup & Restore", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
+                Text("Offline Backup & Restore (v3)", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Export or restore your playlists, hashtags, listening history, and custom themes as a local JSON file.",
+                    "Export or restore playlists, smart rules, ratings, favorites, lyrics, journal entries, genres, hashtags, history, themes & settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )
@@ -319,6 +409,95 @@ fun SettingsScreen(
             }
         }
     }
+
+    state.pendingBackupPreview?.let { preview ->
+        BackupRestorePreviewDialog(
+            preview = preview,
+            onConfirm = { mode -> viewModel.confirmBackupRestore(mode) },
+            onDismiss = { viewModel.cancelBackupRestore() }
+        )
+    }
+}
+
+@Composable
+private fun BackupRestorePreviewDialog(
+    preview: BackupPreview,
+    onConfirm: (RestoreMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var selectedMode by remember { mutableStateOf(RestoreMode.MERGE) }
+    val exportedDate = remember(preview.exportedAt) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(preview.exportedAt))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Backup Preview (v${preview.schemaVersion})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Exported: $exportedDate", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                Text(
+                    "Matched on device: ${preview.matchedLocalSongsCount} / ${preview.totalBackupSongsCount} tracks",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tokens.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("• ${preview.playlistsCount} playlists (${preview.smartPlaylistsCount} smart)", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.genresCount} genres · ${preview.tagsCount} hashtags", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.songOverridesCount} track ratings/favorites/edits", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.songLyricsCount} lyrics associations", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.journalEntriesCount} music journal entries", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.listeningSessionsCount} listening sessions", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.customThemesCount} custom themes", style = MaterialTheme.typography.bodySmall)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Restore Mode", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedMode = RestoreMode.MERGE },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = selectedMode == RestoreMode.MERGE,
+                        onClick = { selectedMode = RestoreMode.MERGE }
+                    )
+                    Column {
+                        Text("Merge (Recommended)", style = MaterialTheme.typography.bodyMedium)
+                        Text("Keep existing data & add missing records", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedMode = RestoreMode.REPLACE },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = selectedMode == RestoreMode.REPLACE,
+                        onClick = { selectedMode = RestoreMode.REPLACE }
+                    )
+                    Column {
+                        Text("Replace Collections", style = MaterialTheme.typography.bodyMedium)
+                        Text("Clear playlists, tags, genres, lyrics, journals & history first", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedMode) },
+                modifier = Modifier.testTag("confirm_restore_backup_button")
+            ) {
+                Text("Restore Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

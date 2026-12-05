@@ -34,7 +34,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -45,6 +49,9 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
@@ -87,6 +94,7 @@ import com.example.data.model.RepeatModePref
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
 import com.example.themes.NowPlayingStyle
+import com.example.themes.PlaybackControlStyle
 import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.PlaylistPickerDialog
@@ -117,10 +125,17 @@ fun NowPlayingScreen(
     onRemoveSongGenre: (Long, Long) -> Unit,
     onCreateCustomGenre: (String, Long) -> Unit,
     onAddToPlaylist: (Long, Long) -> Unit,
-    onCreatePlaylistAndAdd: (String, Long) -> Unit
+    onCreatePlaylistAndAdd: (String, Long) -> Unit,
+    onOpenLyrics: (Long) -> Unit = {},
+    onQuickJournal: (Song) -> Unit = {},
+    styleOverride: NowPlayingStyle? = null,
+    onChangeStyleOverride: (NowPlayingStyle?) -> Unit = {},
+    onToggleFavorite: (Long) -> Unit = {},
+    onSetRating: (Long, Int) -> Unit = { _, _ -> }
 ) {
     val tokens = LocalPersonalThemeTokens.current
     val song = playbackState.currentSong
+    val activeStyle = styleOverride ?: tokens.config.nowPlayingStyle
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
@@ -128,6 +143,7 @@ fun NowPlayingScreen(
     var showTagDialog by remember { mutableStateOf(false) }
     var showGenreDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showStyleDialog by remember { mutableStateOf(false) }
 
     val bgBrush = Brush.verticalGradient(
         listOf(
@@ -176,15 +192,27 @@ fun NowPlayingScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = { showQueueSheet = true },
-                modifier = Modifier.testTag("now_playing_queue_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.QueueMusic,
-                    contentDescription = "Open playback queue",
-                    tint = tokens.onBackground
-                )
+            Row {
+                IconButton(
+                    onClick = { showStyleDialog = true },
+                    modifier = Modifier.testTag("now_playing_style_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Style,
+                        contentDescription = "Switch Now Playing layout",
+                        tint = if (styleOverride != null) tokens.primary else tokens.onBackground
+                    )
+                }
+                IconButton(
+                    onClick = { showQueueSheet = true },
+                    modifier = Modifier.testTag("now_playing_queue_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QueueMusic,
+                        contentDescription = "Open playback queue",
+                        tint = tokens.onBackground
+                    )
+                }
             }
         }
 
@@ -202,14 +230,14 @@ fun NowPlayingScreen(
             return@Column
         }
 
-        // Centerpiece Visual per NowPlayingStyle
+        // Centerpiece Visual per active NowPlayingStyle (respecting independent override)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            when (tokens.config.nowPlayingStyle) {
+            when (activeStyle) {
                 NowPlayingStyle.CASSETTE_DECK -> CassetteDeckVisualizer(
                     song = song,
                     isPlaying = playbackState.isPlaying,
@@ -224,6 +252,18 @@ fun NowPlayingScreen(
                     song = song,
                     isPlaying = playbackState.isPlaying
                 )
+                NowPlayingStyle.ELECTRIC_PLAYGROUND -> ElectricPlaygroundVisualizer(
+                    song = song,
+                    isPlaying = playbackState.isPlaying
+                )
+                NowPlayingStyle.MINIMAL -> MinimalCleanVisualizer(
+                    song = song,
+                    isPlaying = playbackState.isPlaying
+                )
+                NowPlayingStyle.IMMERSIVE_ARTWORK -> ImmersiveArtworkVisualizer(
+                    song = song,
+                    isPlaying = playbackState.isPlaying
+                )
                 NowPlayingStyle.MODERN_ART -> ArtworkImage(
                     artworkPath = song.artworkPath,
                     title = song.title,
@@ -234,7 +274,7 @@ fun NowPlayingScreen(
             }
         }
 
-        // Track Title + Artist + Tags
+        // Track Title + Artist + Favorite/Rating + Tags
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -258,6 +298,16 @@ fun NowPlayingScreen(
                     )
                 }
                 IconButton(
+                    onClick = { onToggleFavorite(song.id) },
+                    modifier = Modifier.testTag("now_playing_favorite_btn")
+                ) {
+                    Icon(
+                        imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (song.isFavorite) "Remove from favorites" else "Add to favorites",
+                        tint = if (song.isFavorite) tokens.primary else tokens.mutedText
+                    )
+                }
+                IconButton(
                     onClick = { showGenreDialog = true },
                     modifier = Modifier.testTag("now_playing_genre_btn")
                 ) {
@@ -274,6 +324,40 @@ fun NowPlayingScreen(
                     modifier = Modifier.testTag("now_playing_playlist_btn")
                 ) {
                     Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to playlist", tint = tokens.onBackground)
+                }
+            }
+
+            // 5-Star Rating Strip
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                (1..5).forEach { star ->
+                    val filled = star <= song.rating
+                    IconButton(
+                        onClick = {
+                            val next = if (song.rating == star) 0 else star
+                            onSetRating(song.id, next)
+                        },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("now_playing_star_$star")
+                    ) {
+                        Icon(
+                            imageVector = if (filled) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = "Rate $star star",
+                            tint = if (filled) tokens.accent else tokens.mutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (song.rating > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${song.rating}/5",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accent
+                    )
                 }
             }
 
@@ -376,9 +460,38 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Primary Transport Controls
+            // Primary Transport Controls honoring PlaybackControlStyle
+            val playButtonShape = when (tokens.playbackControlStyle) {
+                PlaybackControlStyle.PILL -> tokens.pillShape
+                PlaybackControlStyle.COMPACT_MINIMAL -> CircleShape
+                PlaybackControlStyle.BOLD_NEOBRUTAL -> RoundedCornerShape(10.dp)
+                PlaybackControlStyle.RETRO_HARDWARE -> RoundedCornerShape(8.dp)
+            }
+            val playButtonSize = when (tokens.playbackControlStyle) {
+                PlaybackControlStyle.COMPACT_MINIMAL -> 58.dp
+                PlaybackControlStyle.BOLD_NEOBRUTAL -> 72.dp
+                else -> 68.dp
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (tokens.playbackControlStyle == PlaybackControlStyle.RETRO_HARDWARE) {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.surfaceVariant.copy(alpha = 0.65f))
+                                .border(1.dp, tokens.secondary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .padding(vertical = 6.dp)
+                        } else if (tokens.playbackControlStyle == PlaybackControlStyle.BOLD_NEOBRUTAL) {
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(tokens.surface)
+                                .border(2.dp, tokens.primary, RoundedCornerShape(14.dp))
+                                .padding(vertical = 6.dp)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -408,9 +521,9 @@ fun NowPlayingScreen(
                 FilledIconButton(
                     onClick = onTogglePlayPause,
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(playButtonSize)
                         .testTag("now_playing_play_pause_btn"),
-                    shape = tokens.pillShape,
+                    shape = playButtonShape,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = tokens.primary,
                         contentColor = tokens.onPrimary
@@ -476,11 +589,40 @@ fun NowPlayingScreen(
                     }
                 }
 
-                Text(
-                    text = "${song.audioFormat} · ${FormatUtils.formatFileSize(song.fileSizeBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.mutedText
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = tokens.pillShape,
+                        color = tokens.primary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clickable { onOpenLyrics(song.id) }
+                            .testTag("now_playing_lyrics_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.primary)
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Lyrics", style = MaterialTheme.typography.labelMedium, color = tokens.primary)
+                        }
+                    }
+                    Surface(
+                        shape = tokens.pillShape,
+                        color = tokens.accent.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clickable { onQuickJournal(song) }
+                            .testTag("now_playing_journal_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.accent)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Journal", style = MaterialTheme.typography.labelMedium, color = tokens.accent)
+                        }
+                    }
+                }
 
                 Surface(
                     shape = tokens.pillShape,
@@ -657,6 +799,40 @@ fun NowPlayingScreen(
             onSelectPlaylist = { plId -> onAddToPlaylist(plId, song.id) },
             onCreateNewPlaylist = { name -> onCreatePlaylistAndAdd(name, song.id) },
             onDismiss = { showPlaylistDialog = false }
+        )
+    }
+
+    if (showStyleDialog) {
+        AlertDialog(
+            onDismissRequest = { showStyleDialog = false },
+            title = { Text("Now Playing Layout") },
+            text = {
+                Column {
+                    TextButton(
+                        onClick = {
+                            onChangeStyleOverride(null)
+                            showStyleDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (styleOverride == null) "✓ Theme Default (${tokens.config.nowPlayingStyle.label})" else "Theme Default (${tokens.config.nowPlayingStyle.label})")
+                    }
+                    NowPlayingStyle.entries.forEach { st ->
+                        TextButton(
+                            onClick = {
+                                onChangeStyleOverride(st)
+                                showStyleDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (styleOverride == st) "✓ ${st.label}" else st.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStyleDialog = false }) { Text("Close") }
+            }
         )
     }
 }
@@ -907,3 +1083,121 @@ private fun BrutalistPosterVisualizer(song: Song, isPlaying: Boolean) {
         }
     }
 }
+
+@Composable
+private fun ElectricPlaygroundVisualizer(song: Song, isPlaying: Boolean) {
+    val tokens = LocalPersonalThemeTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(280.dp)
+            .background(tokens.accent.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+            .border(2.5.dp, tokens.primary, RoundedCornerShape(22.dp))
+            .padding(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = tokens.pillShape,
+                    color = tokens.primary
+                ) {
+                    Text(
+                        text = if (isPlaying) "ON AIR" else "STANDBY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = tokens.pillShape,
+                    color = tokens.secondary.copy(alpha = 0.25f)
+                ) {
+                    Text(
+                        text = song.audioFormat,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onBackground,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            ArtworkImage(
+                artworkPath = song.artworkPath,
+                title = song.title,
+                size = 180.dp,
+                spinWhenPlaying = false,
+                isPlaying = isPlaying,
+                overrideShape = RoundedCornerShape(18.dp)
+            )
+            Text(
+                text = song.album,
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimalCleanVisualizer(song: Song, isPlaying: Boolean) {
+    val tokens = LocalPersonalThemeTokens.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.padding(12.dp)
+    ) {
+        ArtworkImage(
+            artworkPath = song.artworkPath,
+            title = song.title,
+            size = 248.dp,
+            spinWhenPlaying = false,
+            isPlaying = isPlaying,
+            overrideShape = RoundedCornerShape(6.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "${song.audioFormat} · ${if (song.year > 0) song.year else "Local"}",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.mutedText
+        )
+    }
+}
+
+@Composable
+private fun ImmersiveArtworkVisualizer(song: Song, isPlaying: Boolean) {
+    val tokens = LocalPersonalThemeTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(296.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.radialGradient(
+                    listOf(
+                        tokens.primary.copy(alpha = 0.28f),
+                        tokens.surface
+                    )
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        ArtworkImage(
+            artworkPath = song.artworkPath,
+            title = song.title,
+            size = 264.dp,
+            spinWhenPlaying = false,
+            isPlaying = isPlaying,
+            overrideShape = RoundedCornerShape(20.dp)
+        )
+    }
+}
+

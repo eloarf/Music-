@@ -33,6 +33,7 @@ data class WrappedReport(
     val archetypeReason: String,
     val topSongs: List<TopEntityStat>,
     val topArtists: List<TopEntityStat>,
+    val topAlbums: List<TopEntityStat> = emptyList(),
     val topTags: List<TopEntityStat>,
     val topGenre: String?
 )
@@ -137,6 +138,28 @@ class WrappedReportGenerator(
             .sortedByDescending { it.totalMs }
             .take(5)
 
+        val topAlbums = sessions
+            .mapNotNull { session ->
+                val song = session.songId?.let { songsRelById[it]?.song }
+                val albumName = song?.album?.takeIf { it.isNotBlank() && it != "Unknown Album" }
+                    ?: return@mapNotNull null
+                albumName to session
+            }
+            .groupBy({ it.first }, { it.second })
+            .map { (albumName, grp) ->
+                val firstSong = grp.firstNotNullOfOrNull { s -> s.songId?.let { songsRelById[it]?.song } }
+                val art = grp.firstNotNullOfOrNull { s -> s.songId?.let { songsRelById[it]?.song?.artworkPath } }
+                TopEntityStat(
+                    name = albumName,
+                    subtitle = firstSong?.albumArtist ?: firstSong?.artist ?: "Unknown Artist",
+                    playCount = grp.size,
+                    totalMs = grp.sumOf { it.actualListenedMs },
+                    artworkPath = art
+                )
+            }
+            .sortedByDescending { it.totalMs }
+            .take(5)
+
         val tagAccumulator = mutableMapOf<String, Pair<Int, Long>>()
         sessions.forEach { session ->
             val sId = session.songId ?: return@forEach
@@ -190,6 +213,7 @@ class WrappedReportGenerator(
             archetypeReason = reason,
             topSongs = topSongs,
             topArtists = topArtists,
+            topAlbums = topAlbums,
             topTags = topTags,
             topGenre = topGenre
         )

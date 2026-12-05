@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -72,6 +74,11 @@ import com.example.ui.components.TagPickerDialog
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import com.example.genres.GenreCategory
+
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
@@ -84,7 +91,10 @@ fun LibraryScreen(
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onOpenAlbum: (albumName: String, artistName: String) -> Unit,
-    onOpenGenreManager: () -> Unit
+    onOpenGenre: (genreId: Long) -> Unit,
+    onOpenGenreManager: () -> Unit,
+    onOpenDiscovery: () -> Unit = {},
+    onOpenDuplicates: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
@@ -142,6 +152,26 @@ fun LibraryScreen(
                                 tint = if (state.isSelectionMode) tokens.primary else tokens.onBackground
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onOpenDiscovery,
+                        modifier = Modifier.testTag("library_discovery_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Explore,
+                            contentDescription = "Offline discovery",
+                            tint = tokens.onBackground
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenDuplicates,
+                        modifier = Modifier.testTag("library_duplicates_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Inspect duplicates",
+                            tint = tokens.onBackground
+                        )
                     }
                     IconButton(
                         onClick = onOpenGenreManager,
@@ -478,6 +508,73 @@ fun LibraryScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.mutedText
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LibraryTab.GENRES -> {
+                    if (state.genreGroups.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No genres found",
+                                subtitle = "Assign genres to tracks or add them in Genre Manager. Songs remain unclassified until you choose."
+                            )
+                        }
+                    } else {
+                        items(state.genreGroups, key = { it.genre.id }) { group ->
+                            val genreColor = Color(group.genre.colorHex.toInt())
+                            ThemedCard(
+                                onClick = { onOpenGenre(group.genre.id) },
+                                containerColor = genreColor.copy(alpha = 0.12f),
+                                modifier = Modifier.testTag("genre_browser_card_${group.genre.id}")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (group.previewArtworks.isNotEmpty()) {
+                                        ArtworkImage(
+                                            artworkPath = group.previewArtworks.first(),
+                                            title = group.genre.name,
+                                            size = 54.dp
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(tokens.cardShape)
+                                                .background(genreColor.copy(alpha = 0.25f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(genreColor)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(group.genre.name, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            text = "${if (group.genre.isCustom) "Custom" else GenreCategory.fromStored(group.genre.category).displayName} · ${group.songs.size} track(s)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.mutedText
+                                        )
+                                    }
+                                    if (group.songs.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                onPlaySongs(group.songs, 0, "GENRE:${group.genre.name}")
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Play ${group.genre.name}",
+                                                tint = genreColor
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

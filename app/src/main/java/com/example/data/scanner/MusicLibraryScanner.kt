@@ -99,7 +99,7 @@ class MusicLibraryScanner(
                 val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
 
                 val existing = songDao.getSongByUri(uriStr)
-                if (existing != null && existing.lastModified == lastMod && existing.isAvailable) {
+                if (existing != null && existing.lastModified == lastMod && existing.isAvailable && !existing.contentHash.isNullOrBlank()) {
                     continue
                 }
 
@@ -139,6 +139,7 @@ class MusicLibraryScanner(
                             dateAdded = dateAdded,
                             lastModified = lastMod,
                             audioFormat = extracted.audioFormat,
+                            contentHash = extracted.contentHash,
                             isAvailable = true,
                             sourceType = "MEDIASTORE",
                             genresEditedByUser = false,
@@ -178,6 +179,7 @@ class MusicLibraryScanner(
                             fileSizeBytes = extracted.fileSizeBytes,
                             lastModified = lastMod,
                             audioFormat = extracted.audioFormat,
+                            contentHash = extracted.contentHash ?: existing.contentHash,
                             isAvailable = true
                         )
                     )
@@ -346,6 +348,7 @@ class MusicLibraryScanner(
                     dateAdded = now,
                     lastModified = now,
                     audioFormat = extracted.audioFormat,
+                    contentHash = extracted.contentHash,
                     isAvailable = true,
                     sourceType = "SAF",
                     genresEditedByUser = false,
@@ -379,6 +382,7 @@ class MusicLibraryScanner(
                     fileSizeBytes = extracted.fileSizeBytes,
                     lastModified = now,
                     audioFormat = extracted.audioFormat,
+                    contentHash = extracted.contentHash ?: existing.contentHash,
                     isAvailable = true
                 )
             )

@@ -1,5 +1,6 @@
 package com.example.data.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -35,5 +36,7 @@ data class SongEntity(
     val isAvailable: Boolean = true,
     val sourceType: String = "MEDIASTORE",
     val genresEditedByUser: Boolean = false,
-    val metadataEditedByUser: Boolean = false
+    val metadataEditedByUser: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val rating: Int = 0,
+    @ColumnInfo(defaultValue = "0") val isFavorite: Boolean = false
 )

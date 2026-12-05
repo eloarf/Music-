@@ -342,6 +342,52 @@ fun StatisticsScreen(
                 }
             }
 
+            if (stats.topAlbums.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Most Played Albums",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = tokens.onBackground,
+                        modifier = Modifier.testTag("stats_top_albums_header")
+                    )
+                }
+                items(stats.topAlbums, key = { "album_${it.name}" }) { album ->
+                    ThemedCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(
+                                artworkPath = album.artworkPath,
+                                title = album.name,
+                                size = 44.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${album.subtitle} · ${album.playCount} plays",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = FormatUtils.formatListeningTime(album.totalMs),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.primary
+                            )
+                        }
+                    }
+                }
+            }
+
             if (stats.genreBreakdown.isNotEmpty()) {
                 item {
                     Column(

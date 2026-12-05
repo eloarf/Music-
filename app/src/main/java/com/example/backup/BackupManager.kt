@@ -2,14 +2,17 @@ package com.example.backup
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.example.data.database.AppDatabase
 import com.example.data.database.entity.AlbumDefaultGenreEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SongGenreCrossRef
+import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.database.entity.SongTagEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.UserSettings
@@ -22,10 +25,25 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+data class SongMetadataOverrideBackup(
+    val audioUri: String,
+    val rating: Int = 0,
+    val isFavorite: Boolean = false,
+    val title: String? = null,
+    val artist: String? = null,
+    val albumArtist: String? = null,
+    val album: String? = null,
+    val year: Int? = null,
+    val metadataEditedByUser: Boolean = false,
+    val genresEditedByUser: Boolean = false
+)
+
+@Serializable
 data class PersonalMusicBackup(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAt: Long = System.currentTimeMillis(),
     val songUriById: Map<Long, String> = emptyMap(),
+    val songOverrides: List<SongMetadataOverrideBackup> = emptyList(),
     val playlists: List<PlaylistEntity> = emptyList(),
     val playlistSongs: List<PlaylistSongEntity> = emptyList(),
     val tags: List<TagEntity> = emptyList(),
@@ -33,10 +51,37 @@ data class PersonalMusicBackup(
     val genres: List<GenreEntity> = emptyList(),
     val songGenres: List<SongGenreCrossRef> = emptyList(),
     val albumDefaultGenres: List<AlbumDefaultGenreEntity> = emptyList(),
+    val songLyrics: List<SongLyricsEntity> = emptyList(),
+    val journalEntries: List<JournalEntryEntity> = emptyList(),
     val listeningSessions: List<ListeningSessionEntity> = emptyList(),
     val dailySummaries: List<DailyListeningSummaryEntity> = emptyList(),
     val customThemes: List<AppThemeConfig> = emptyList(),
     val userSettings: UserSettings? = null
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 3
+    }
+}
+
+enum class RestoreMode {
+    MERGE,
+    REPLACE
+}
+
+data class BackupPreview(
+    val schemaVersion: Int,
+    val exportedAt: Long,
+    val playlistsCount: Int,
+    val smartPlaylistsCount: Int,
+    val genresCount: Int,
+    val tagsCount: Int,
+    val songOverridesCount: Int,
+    val songLyricsCount: Int,
+    val journalEntriesCount: Int,
+    val listeningSessionsCount: Int,
+    val customThemesCount: Int,
+    val matchedLocalSongsCount: Int,
+    val totalBackupSongsCount: Int
 )
 
 data class BackupRestoreResult(
@@ -44,7 +89,10 @@ data class BackupRestoreResult(
     val tagsRestored: Int,
     val genresRestored: Int,
     val sessionsRestored: Int,
-    val themesRestored: Int
+    val themesRestored: Int,
+    val lyricsRestored: Int = 0,
+    val journalsRestored: Int = 0,
+    val overridesRestored: Int = 0
 )
 
 class BackupManager(
@@ -58,7 +106,7 @@ class BackupManager(
         encodeDefaults = true
     }
 
-    suspend fun exportBackupToUri(uri: Uri): Int = withContext(Dispatchers.IO) {
+    suspend fun buildBackupPayload(): PersonalMusicBackup = withContext(Dispatchers.IO) {
         val songs = database.songDao().getAllSongsOnce()
         val playlists = database.playlistDao().getAllPlaylistsOnce()
         val playlistSongs = database.playlistDao().getAllPlaylistSongsOnce()
@@ -67,14 +115,35 @@ class BackupManager(
         val genres = database.genreDao().getAllGenresOnce()
         val songGenres = database.genreDao().getAllSongGenresOnce()
         val albumDefaultGenres = database.genreDao().getAllAlbumDefaultGenresOnce()
+        val songLyrics = database.lyricsDao().getAllLyricsOnce()
+            .filter { it.sourceType != SongLyricsEntity.SOURCE_NONE }
+        val journalEntries = database.journalDao().getAllEntriesOnce()
         val sessions = database.listeningDao().getAllSessionsOnce()
         val daily = database.listeningDao().getAllDailySummariesOnce()
         val customThemes = settingsRepository.getCustomThemesOnce()
         val settings = settingsRepository.getSettingsOnce()
 
-        val payload = PersonalMusicBackup(
-            schemaVersion = 2,
+        val overrides = songs.filter {
+            it.rating > 0 || it.isFavorite || it.metadataEditedByUser || it.genresEditedByUser
+        }.map { song ->
+            SongMetadataOverrideBackup(
+                audioUri = song.audioUri,
+                rating = song.rating,
+                isFavorite = song.isFavorite,
+                title = if (song.metadataEditedByUser) song.title else null,
+                artist = if (song.metadataEditedByUser) song.artist else null,
+                albumArtist = if (song.metadataEditedByUser) song.albumArtist else null,
+                album = if (song.metadataEditedByUser) song.album else null,
+                year = if (song.metadataEditedByUser) song.year else null,
+                metadataEditedByUser = song.metadataEditedByUser,
+                genresEditedByUser = song.genresEditedByUser
+            )
+        }
+
+        PersonalMusicBackup(
+            schemaVersion = PersonalMusicBackup.CURRENT_SCHEMA_VERSION,
             songUriById = songs.associate { it.id to it.audioUri },
+            songOverrides = overrides,
             playlists = playlists,
             playlistSongs = playlistSongs,
             tags = tags,
@@ -82,136 +151,275 @@ class BackupManager(
             genres = genres,
             songGenres = songGenres,
             albumDefaultGenres = albumDefaultGenres,
+            songLyrics = songLyrics,
+            journalEntries = journalEntries,
             listeningSessions = sessions,
             dailySummaries = daily,
             customThemes = customThemes,
             userSettings = settings
         )
+    }
 
+    suspend fun exportBackupToUri(uri: Uri): Int = withContext(Dispatchers.IO) {
+        val payload = buildBackupPayload()
         val encoded = json.encodeToString(payload)
         context.contentResolver.openOutputStream(uri)?.use { out ->
             out.write(encoded.toByteArray(Charsets.UTF_8))
         } ?: throw IllegalStateException("Could not open destination file for writing.")
 
-        playlists.size + tags.size + genres.size + sessions.size + customThemes.size
+        payload.playlists.size +
+            payload.tags.size +
+            payload.genres.size +
+            payload.songOverrides.size +
+            payload.songLyrics.size +
+            payload.journalEntries.size +
+            payload.listeningSessions.size +
+            payload.customThemes.size
     }
 
-    suspend fun importBackupFromUri(uri: Uri): BackupRestoreResult = withContext(Dispatchers.IO) {
+    suspend fun previewBackupFromUri(uri: Uri): BackupPreview = withContext(Dispatchers.IO) {
         val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             ?: throw IllegalStateException("Could not open backup file for reading.")
-
         val backup = json.decodeFromString<PersonalMusicBackup>(raw)
+        val localUris = database.songDao().getAllSongsOnce().map { it.audioUri }.toHashSet()
+        val matchedCount = backup.songUriById.values.count { it in localUris }
 
-        val currentSongsByUri = database.songDao().getAllSongsOnce().associateBy { it.audioUri }
-        val oldIdToNewSongId = mutableMapOf<Long, Long>()
-        backup.songUriById.forEach { (oldId, audioUri) ->
-            currentSongsByUri[audioUri]?.let { song ->
-                oldIdToNewSongId[oldId] = song.id
-            }
-        }
+        BackupPreview(
+            schemaVersion = backup.schemaVersion,
+            exportedAt = backup.exportedAt,
+            playlistsCount = backup.playlists.size,
+            smartPlaylistsCount = backup.playlists.count {
+                it.playlistType == PlaylistEntity.TYPE_SMART_TAG ||
+                    it.playlistType == PlaylistEntity.TYPE_SMART_RULES
+            },
+            genresCount = backup.genres.size,
+            tagsCount = backup.tags.size,
+            songOverridesCount = backup.songOverrides.size,
+            songLyricsCount = backup.songLyrics.size,
+            journalEntriesCount = backup.journalEntries.size,
+            listeningSessionsCount = backup.listeningSessions.size,
+            customThemesCount = backup.customThemes.size,
+            matchedLocalSongsCount = matchedCount,
+            totalBackupSongsCount = backup.songUriById.size
+        )
+    }
 
-        // Restore Tags
-        val oldTagIdToNewTagId = mutableMapOf<Long, Long>()
+    suspend fun importBackupFromUri(
+        uri: Uri,
+        mode: RestoreMode = RestoreMode.MERGE
+    ): BackupRestoreResult = withContext(Dispatchers.IO) {
+        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            ?: throw IllegalStateException("Could not open backup file for reading.")
+        val backup = json.decodeFromString<PersonalMusicBackup>(raw)
+        importBackupPayload(backup, mode)
+    }
+
+    suspend fun importBackupPayload(
+        backup: PersonalMusicBackup,
+        mode: RestoreMode = RestoreMode.MERGE
+    ): BackupRestoreResult = withContext(Dispatchers.IO) {
         var tagsRestored = 0
-        backup.tags.forEach { tag ->
-            val existing = database.tagDao().getTagByName(tag.name)
-            val newId = existing?.id ?: database.tagDao().insertTag(tag.copy(id = 0L))
-            if (newId > 0L) {
-                oldTagIdToNewTagId[tag.id] = newId
-                tagsRestored++
-            }
-        }
-
-        // Restore SongTags
-        backup.songTags.forEach { st ->
-            val newSongId = oldIdToNewSongId[st.songId]
-            val newTagId = oldTagIdToNewTagId[st.tagId]
-            if (newSongId != null && newTagId != null) {
-                database.tagDao().attachTagToSong(SongTagEntity(newSongId, newTagId))
-            }
-        }
-
-        // Restore Genres
-        val oldGenreIdToNewGenreId = mutableMapOf<Long, Long>()
         var genresRestored = 0
-        backup.genres.forEach { genre ->
-            val existing = database.genreDao().getGenreByNormalizedName(genre.normalizedName)
-            val newId = existing?.id ?: database.genreDao().insertGenre(genre.copy(id = 0L))
-            if (newId > 0L) {
-                oldGenreIdToNewGenreId[genre.id] = newId
-                genresRestored++
-            }
-        }
-
-        // Restore SongGenres
-        val mappedSongGenres = backup.songGenres.mapNotNull { sg ->
-            val newSongId = oldIdToNewSongId[sg.songId]
-            val newGenreId = oldGenreIdToNewGenreId[sg.genreId]
-            if (newSongId != null && newGenreId != null) {
-                SongGenreCrossRef(newSongId, newGenreId, sg.addedAt)
-            } else null
-        }
-        if (mappedSongGenres.isNotEmpty()) {
-            database.genreDao().attachGenresToSongs(mappedSongGenres)
-            mappedSongGenres.map { it.songId }.distinct().chunked(500).forEach { chunk ->
-                database.songDao().markGenresEditedByUserBulk(chunk, true)
-            }
-        }
-
-        // Restore AlbumDefaultGenres
-        val mappedAlbumDefaults = backup.albumDefaultGenres.mapNotNull { adg ->
-            val newGenreId = oldGenreIdToNewGenreId[adg.genreId]
-            if (newGenreId != null) {
-                AlbumDefaultGenreEntity(adg.albumKey, newGenreId)
-            } else null
-        }
-        if (mappedAlbumDefaults.isNotEmpty()) {
-            database.genreDao().insertAlbumDefaultGenres(mappedAlbumDefaults)
-        }
-
-        // Restore Playlists & PlaylistSongs
-        val oldPlaylistIdToNewId = mutableMapOf<Long, Long>()
         var playlistsRestored = 0
-        backup.playlists.forEach { pl ->
-            val newId = database.playlistDao().insertPlaylist(pl.copy(id = 0L))
-            oldPlaylistIdToNewId[pl.id] = newId
-            playlistsRestored++
-        }
-        backup.playlistSongs.forEach { entry ->
-            val newPlaylistId = oldPlaylistIdToNewId[entry.playlistId]
-            val newSongId = oldIdToNewSongId[entry.songId]
-            if (newPlaylistId != null && newSongId != null) {
-                database.playlistDao().insertPlaylistSong(
-                    entry.copy(playlistId = newPlaylistId, songId = newSongId)
-                )
-            }
-        }
-
-        // Restore ListeningSessions & DailySummaries
         var sessionsRestored = 0
-        val existingSessions = database.listeningDao().getAllSessionsOnce()
-            .map { "${it.sessionStart}_${it.songTitleSnapshot}" }
-            .toHashSet()
-        backup.listeningSessions.forEach { session ->
-            val key = "${session.sessionStart}_${session.songTitleSnapshot}"
-            if (key !in existingSessions) {
-                val mappedSongId = session.songId?.let { oldIdToNewSongId[it] }
-                database.listeningDao().insertSession(
-                    session.copy(id = 0L, songId = mappedSongId)
+        var lyricsRestored = 0
+        var journalsRestored = 0
+        var overridesRestored = 0
+
+        database.withTransaction {
+            val allSongs = database.songDao().getAllSongsOnce()
+            val currentSongsByUri = allSongs.associateBy { it.audioUri }
+            val oldIdToNewSongId = mutableMapOf<Long, Long>()
+            backup.songUriById.forEach { (oldId, audioUri) ->
+                currentSongsByUri[audioUri]?.let { song ->
+                    oldIdToNewSongId[oldId] = song.id
+                }
+            }
+
+            if (mode == RestoreMode.REPLACE) {
+                database.playlistDao().getAllPlaylistsOnce().forEach {
+                    database.playlistDao().deletePlaylistById(it.id)
+                }
+                database.tagDao().getAllTagsOnce().forEach {
+                    database.tagDao().deleteTagById(it.id)
+                }
+                database.genreDao().getAllGenresOnce().forEach {
+                    database.genreDao().deleteGenreById(it.id)
+                }
+                database.lyricsDao().getAllLyricsOnce().forEach {
+                    database.lyricsDao().deleteLyricsForSong(it.songId)
+                }
+                database.journalDao().getAllEntriesOnce().forEach {
+                    database.journalDao().deleteEntryById(it.id)
+                }
+                database.listeningDao().clearAllSessions()
+                database.listeningDao().clearAllDailySummaries()
+                allSongs.forEach { song ->
+                    if (song.rating != 0 || song.isFavorite) {
+                        database.songDao().updateSong(song.copy(rating = 0, isFavorite = false))
+                    }
+                }
+            }
+
+            // 1. Song ratings, favorites & manual metadata overrides
+            backup.songOverrides.forEach { ov ->
+                val target = currentSongsByUri[ov.audioUri] ?: return@forEach
+                val updated = target.copy(
+                    rating = ov.rating.coerceIn(0, 5),
+                    isFavorite = ov.isFavorite,
+                    title = if (ov.metadataEditedByUser && !ov.title.isNullOrBlank()) ov.title else target.title,
+                    artist = if (ov.metadataEditedByUser && !ov.artist.isNullOrBlank()) ov.artist else target.artist,
+                    albumArtist = if (ov.metadataEditedByUser && !ov.albumArtist.isNullOrBlank()) ov.albumArtist else target.albumArtist,
+                    album = if (ov.metadataEditedByUser && !ov.album.isNullOrBlank()) ov.album else target.album,
+                    year = if (ov.metadataEditedByUser && ov.year != null) ov.year else target.year,
+                    metadataEditedByUser = target.metadataEditedByUser || ov.metadataEditedByUser,
+                    genresEditedByUser = target.genresEditedByUser || ov.genresEditedByUser
                 )
-                sessionsRestored++
+                database.songDao().updateSong(updated)
+                overridesRestored++
+            }
+
+            // 2. Restore Tags & SongTags
+            val oldTagIdToNewTagId = mutableMapOf<Long, Long>()
+            backup.tags.forEach { tag ->
+                val existing = database.tagDao().getTagByName(tag.name)
+                val newId = existing?.id ?: database.tagDao().insertTag(tag.copy(id = 0L))
+                if (newId > 0L) {
+                    oldTagIdToNewTagId[tag.id] = newId
+                    tagsRestored++
+                }
+            }
+            backup.songTags.forEach { st ->
+                val newSongId = oldIdToNewSongId[st.songId]
+                val newTagId = oldTagIdToNewTagId[st.tagId]
+                if (newSongId != null && newTagId != null) {
+                    database.tagDao().attachTagToSong(SongTagEntity(newSongId, newTagId))
+                }
+            }
+
+            // 3. Restore Genres, SongGenres, AlbumDefaultGenres
+            val oldGenreIdToNewGenreId = mutableMapOf<Long, Long>()
+            backup.genres.forEach { genre ->
+                val existing = database.genreDao().getGenreByNormalizedName(genre.normalizedName)
+                val newId = existing?.id ?: database.genreDao().insertGenre(genre.copy(id = 0L))
+                if (newId > 0L) {
+                    oldGenreIdToNewGenreId[genre.id] = newId
+                    genresRestored++
+                }
+            }
+            val mappedSongGenres = backup.songGenres.mapNotNull { sg ->
+                val newSongId = oldIdToNewSongId[sg.songId]
+                val newGenreId = oldGenreIdToNewGenreId[sg.genreId]
+                if (newSongId != null && newGenreId != null) {
+                    SongGenreCrossRef(newSongId, newGenreId, sg.addedAt)
+                } else null
+            }
+            if (mappedSongGenres.isNotEmpty()) {
+                database.genreDao().attachGenresToSongs(mappedSongGenres)
+                mappedSongGenres.map { it.songId }.distinct().chunked(500).forEach { chunk ->
+                    database.songDao().markGenresEditedByUserBulk(chunk, true)
+                }
+            }
+            val mappedAlbumDefaults = backup.albumDefaultGenres.mapNotNull { adg ->
+                val newGenreId = oldGenreIdToNewGenreId[adg.genreId]
+                if (newGenreId != null) AlbumDefaultGenreEntity(adg.albumKey, newGenreId) else null
+            }
+            if (mappedAlbumDefaults.isNotEmpty()) {
+                database.genreDao().insertAlbumDefaultGenres(mappedAlbumDefaults)
+            }
+
+            // 4. Restore Playlists & PlaylistSongs (preserving smartRulesJson)
+            val existingPlaylistsByKey = database.playlistDao().getAllPlaylistsOnce()
+                .associateBy { "${it.name.trim().lowercase()}_${it.playlistType}" }
+            val oldPlaylistIdToNewId = mutableMapOf<Long, Long>()
+            backup.playlists.forEach { pl ->
+                val key = "${pl.name.trim().lowercase()}_${pl.playlistType}"
+                val existing = if (mode == RestoreMode.MERGE) existingPlaylistsByKey[key] else null
+                val resolvedId = if (existing != null) {
+                    if (pl.smartRulesJson != null && existing.smartRulesJson == null) {
+                        database.playlistDao().updatePlaylist(
+                            existing.copy(smartRulesJson = pl.smartRulesJson)
+                        )
+                    }
+                    existing.id
+                } else {
+                    playlistsRestored++
+                    database.playlistDao().insertPlaylist(pl.copy(id = 0L))
+                }
+                oldPlaylistIdToNewId[pl.id] = resolvedId
+            }
+            backup.playlistSongs.forEach { entry ->
+                val newPlaylistId = oldPlaylistIdToNewId[entry.playlistId]
+                val newSongId = oldIdToNewSongId[entry.songId]
+                if (newPlaylistId != null && newSongId != null) {
+                    database.playlistDao().insertPlaylistSong(
+                        entry.copy(playlistId = newPlaylistId, songId = newSongId)
+                    )
+                }
+            }
+
+            // 5. Restore SongLyrics (mapped safely via songUriById -> local song ID)
+            backup.songLyrics.forEach { lyric ->
+                val newSongId = oldIdToNewSongId[lyric.songId] ?: return@forEach
+                val existing = database.lyricsDao().getLyricsForSongOnce(newSongId)
+                val shouldWrite = existing == null ||
+                    mode == RestoreMode.REPLACE ||
+                    existing.sourceType == SongLyricsEntity.SOURCE_NONE ||
+                    lyric.updatedAt > existing.updatedAt
+                if (shouldWrite) {
+                    database.lyricsDao().upsertLyrics(lyric.copy(songId = newSongId))
+                    lyricsRestored++
+                }
+            }
+
+            // 6. Restore JournalEntries (preserve snapshots even if linked song isn't on this device yet)
+            val existingJournalKeys = database.journalDao().getAllEntriesOnce()
+                .map { "${it.createdAt}_${it.title}_${it.content.take(40)}" }
+                .toHashSet()
+            backup.journalEntries.forEach { entry ->
+                val key = "${entry.createdAt}_${entry.title}_${entry.content.take(40)}"
+                if (mode == RestoreMode.REPLACE || key !in existingJournalKeys) {
+                    val mappedSongId = entry.songId?.let { oldIdToNewSongId[it] }
+                    database.journalDao().insertEntry(
+                        entry.copy(id = 0L, songId = mappedSongId)
+                    )
+                    existingJournalKeys.add(key)
+                    journalsRestored++
+                }
+            }
+
+            // 7. Restore ListeningSessions & DailySummaries
+            val existingSessions = database.listeningDao().getAllSessionsOnce()
+                .map { "${it.sessionStart}_${it.songTitleSnapshot}" }
+                .toHashSet()
+            backup.listeningSessions.forEach { session ->
+                val key = "${session.sessionStart}_${session.songTitleSnapshot}"
+                if (mode == RestoreMode.REPLACE || key !in existingSessions) {
+                    val mappedSongId = session.songId?.let { oldIdToNewSongId[it] }
+                    database.listeningDao().insertSession(
+                        session.copy(id = 0L, songId = mappedSongId)
+                    )
+                    existingSessions.add(key)
+                    sessionsRestored++
+                }
+            }
+            backup.dailySummaries.forEach { summary ->
+                database.listeningDao().upsertDailySummary(summary)
             }
         }
-        backup.dailySummaries.forEach { summary ->
-            database.listeningDao().upsertDailySummary(summary)
+
+        // 8. Restore Custom Themes & User Settings (outside SQLite tx since stored in DataStore)
+        if (backup.customThemes.isNotEmpty()) {
+            val updatedThemes = if (mode == RestoreMode.REPLACE) {
+                backup.customThemes.distinctBy { it.id }
+            } else {
+                (settingsRepository.getCustomThemesOnce() + backup.customThemes).distinctBy { it.id }
+            }
+            settingsRepository.replaceCustomThemes(updatedThemes)
+        } else if (mode == RestoreMode.REPLACE) {
+            settingsRepository.replaceCustomThemes(emptyList())
         }
 
-        // Restore Custom Themes & User Settings
-        if (backup.customThemes.isNotEmpty()) {
-            val merged = (settingsRepository.getCustomThemesOnce() + backup.customThemes)
-                .distinctBy { it.id }
-            settingsRepository.replaceCustomThemes(merged)
-        }
         backup.userSettings?.let { restoredSettings ->
             settingsRepository.updateSettings { restoredSettings }
         }
@@ -221,7 +429,10 @@ class BackupManager(
             tagsRestored = tagsRestored,
             genresRestored = genresRestored,
             sessionsRestored = sessionsRestored,
-            themesRestored = backup.customThemes.size
+            themesRestored = backup.customThemes.size,
+            lyricsRestored = lyricsRestored,
+            journalsRestored = journalsRestored,
+            overridesRestored = overridesRestored
         )
     }
 }

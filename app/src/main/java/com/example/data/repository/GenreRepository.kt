@@ -114,6 +114,18 @@ class GenreRepository(
         genreDao.deleteGenreById(genreId)
     }
 
+    suspend fun mergeGenres(sourceGenreId: Long, targetGenreId: Long): GenreOperationResult {
+        if (sourceGenreId == targetGenreId) {
+            return GenreOperationResult.Error("Select a different target genre to merge into.")
+        }
+        val source = genreDao.getGenreById(sourceGenreId)
+            ?: return GenreOperationResult.Error("Source genre not found.")
+        val target = genreDao.getGenreById(targetGenreId)
+            ?: return GenreOperationResult.Error("Target genre not found.")
+        genreDao.mergeGenres(sourceGenreId, targetGenreId)
+        return GenreOperationResult.Success(target)
+    }
+
     suspend fun setSongGenresByNames(
         songId: Long,
         genreNames: List<String>,
