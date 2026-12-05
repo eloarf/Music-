@@ -1,0 +1,6 @@
+{
+  "name": "Personal Music",
+  "description": "Offline-first local music player, playlist and hashtag organizer, personal listening analytics, and customizable Theme Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

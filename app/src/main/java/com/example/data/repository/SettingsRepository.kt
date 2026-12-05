@@ -1,0 +1,135 @@
+package com.example.data.repository
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.RepeatModePref
+import com.example.data.model.UserSettings
+import com.example.themes.AppThemeConfig
+import com.example.themes.ThemePresets
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "personal_music_prefs")
+
+class SettingsRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private object Keys {
+        val ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
+        val CUSTOM_THEMES_JSON = stringPreferencesKey("custom_themes_json")
+        val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
+        val REPEAT_MODE = stringPreferencesKey("repeat_mode")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val PAUSE_ON_FOCUS_LOSS = booleanPreferencesKey("pause_on_focus_loss")
+        val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
+        val MIN_SCAN_DURATION_SEC = intPreferencesKey("min_scan_duration_sec")
+        val AUTO_SCAN_ON_LAUNCH = booleanPreferencesKey("auto_scan_on_launch")
+        val SHOW_UNAVAILABLE_TRACKS = booleanPreferencesKey("show_unavailable_tracks")
+        val QUALIFIED_PLAY_MIN_SEC = intPreferencesKey("qualified_play_min_sec")
+        val TRACK_HISTORY = booleanPreferencesKey("track_history")
+    }
+
+    val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        UserSettings(
+            activeThemeId = prefs[Keys.ACTIVE_THEME_ID] ?: ThemePresets.MinimalObsidian.id,
+            shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
+            repeatMode = prefs[Keys.REPEAT_MODE]?.let {
+                runCatching { RepeatModePref.valueOf(it) }.getOrNull()
+            } ?: RepeatModePref.OFF,
+            playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
+            pauseOnAudioFocusLoss = prefs[Keys.PAUSE_ON_FOCUS_LOSS] ?: true,
+            gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
+            minScanDurationSec = prefs[Keys.MIN_SCAN_DURATION_SEC] ?: 5,
+            autoScanOnLaunch = prefs[Keys.AUTO_SCAN_ON_LAUNCH] ?: true,
+            showUnavailableTracks = prefs[Keys.SHOW_UNAVAILABLE_TRACKS] ?: true,
+            qualifiedPlayMinSeconds = prefs[Keys.QUALIFIED_PLAY_MIN_SEC] ?: 30,
+            trackListeningHistory = prefs[Keys.TRACK_HISTORY] ?: true
+        )
+    }
+
+    val customThemes: Flow<List<AppThemeConfig>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.CUSTOM_THEMES_JSON].orEmpty()
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<AppThemeConfig>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    val activeTheme: Flow<AppThemeConfig> = combine(userSettings, customThemes) { settings, custom ->
+        custom.firstOrNull { it.id == settings.activeThemeId }
+            ?: ThemePresets.findBuiltIn(settings.activeThemeId)
+            ?: ThemePresets.MinimalObsidian
+    }
+
+    suspend fun getSettingsOnce(): UserSettings = userSettings.first()
+
+    suspend fun getCustomThemesOnce(): List<AppThemeConfig> = customThemes.first()
+
+    suspend fun selectTheme(themeId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_THEME_ID] = themeId }
+    }
+
+    suspend fun saveCustomTheme(theme: AppThemeConfig, selectImmediately: Boolean = true) {
+        val current = getCustomThemesOnce().toMutableList()
+        val normalized = theme.copy(isBuiltIn = false)
+        val idx = current.indexOfFirst { it.id == normalized.id }
+        if (idx >= 0) {
+            current[idx] = normalized
+        } else {
+            current.add(normalized)
+        }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_THEMES_JSON] = json.encodeToString(current)
+            if (selectImmediately) {
+                prefs[Keys.ACTIVE_THEME_ID] = normalized.id
+            }
+        }
+    }
+
+    suspend fun deleteCustomTheme(themeId: String) {
+        val current = getCustomThemesOnce().filterNot { it.id == themeId }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_THEMES_JSON] = json.encodeToString(current)
+            if (prefs[Keys.ACTIVE_THEME_ID] == themeId) {
+                prefs[Keys.ACTIVE_THEME_ID] = ThemePresets.MinimalObsidian.id
+            }
+        }
+    }
+
+    suspend fun replaceCustomThemes(themes: List<AppThemeConfig>) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_THEMES_JSON] = json.encodeToString(themes)
+        }
+    }
+
+    suspend fun updateSettings(transform: (UserSettings) -> UserSettings) {
+        val current = getSettingsOnce()
+        val next = transform(current)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_THEME_ID] = next.activeThemeId
+            prefs[Keys.SHUFFLE_ENABLED] = next.shuffleEnabled
+            prefs[Keys.REPEAT_MODE] = next.repeatMode.name
+            prefs[Keys.PLAYBACK_SPEED] = next.playbackSpeed
+            prefs[Keys.PAUSE_ON_FOCUS_LOSS] = next.pauseOnAudioFocusLoss
+            prefs[Keys.GAPLESS_PLAYBACK] = next.gaplessPlayback
+            prefs[Keys.MIN_SCAN_DURATION_SEC] = next.minScanDurationSec
+            prefs[Keys.AUTO_SCAN_ON_LAUNCH] = next.autoScanOnLaunch
+            prefs[Keys.SHOW_UNAVAILABLE_TRACKS] = next.showUnavailableTracks
+            prefs[Keys.QUALIFIED_PLAY_MIN_SEC] = next.qualifiedPlayMinSeconds
+            prefs[Keys.TRACK_HISTORY] = next.trackListeningHistory
+        }
+    }
+}

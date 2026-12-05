@@ -1,0 +1,533 @@
+package com.example
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.core.AppViewModelFactory
+import com.example.data.model.Song
+import com.example.themes.ThemePresets
+import com.example.ui.analytics.AnalyticsViewModel
+import com.example.ui.analytics.StatisticsScreen
+import com.example.ui.analytics.WrappedReportScreen
+import com.example.ui.components.PersistentMiniPlayer
+import com.example.ui.components.PlaylistPickerDialog
+import com.example.ui.components.SongActionBottomSheet
+import com.example.ui.components.SongDetailsDialog
+import com.example.ui.components.TagPickerDialog
+import com.example.ui.home.HomeScreen
+import com.example.ui.home.HomeViewModel
+import com.example.ui.library.LibraryScreen
+import com.example.ui.library.LibraryViewModel
+import com.example.ui.navigation.HomeRoute
+import com.example.ui.navigation.LibraryRoute
+import com.example.ui.navigation.NowPlayingRoute
+import com.example.ui.navigation.PlaylistDetailRoute
+import com.example.ui.navigation.PlaylistsRoute
+import com.example.ui.navigation.SettingsRoute
+import com.example.ui.navigation.StatsRoute
+import com.example.ui.navigation.TagManagerRoute
+import com.example.ui.navigation.ThemeStudioRoute
+import com.example.ui.navigation.WrappedReportRoute
+import com.example.ui.player.NowPlayingScreen
+import com.example.ui.playlists.PlaylistDetailScreen
+import com.example.ui.playlists.PlaylistsScreen
+import com.example.ui.playlists.PlaylistsViewModel
+import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.SettingsViewModel
+import com.example.ui.settings.TagManagerScreen
+import com.example.ui.settings.ThemeStudioScreen
+import com.example.ui.theme.LocalPersonalThemeTokens
+import com.example.ui.theme.PersonalMusicTheme
+
+private data class TopNavItem(
+    val route: Any,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val tag: String
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        com.example.backup.LibraryMaintenanceWorker.schedulePeriodic(applicationContext)
+        val appContainer = (application as PersonalMusicApp).container
+        val vmFactory = AppViewModelFactory(appContainer)
+
+        setContent {
+            val activeTheme by appContainer.settingsRepository.activeTheme
+                .collectAsStateWithLifecycle(initialValue = ThemePresets.MinimalObsidian)
+
+            PersonalMusicTheme(themeConfig = activeTheme) {
+                PersonalMusicRoot(
+                    appContainer = appContainer,
+                    vmFactory = vmFactory
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonalMusicRoot(
+    appContainer: com.example.core.AppContainer,
+    vmFactory: AppViewModelFactory
+) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val homeViewModel: HomeViewModel = viewModel(factory = vmFactory)
+    val libraryViewModel: LibraryViewModel = viewModel(factory = vmFactory)
+    val playlistsViewModel: PlaylistsViewModel = viewModel(factory = vmFactory)
+    val analyticsViewModel: AnalyticsViewModel = viewModel(factory = vmFactory)
+    val settingsViewModel: SettingsViewModel = viewModel(factory = vmFactory)
+
+    val playbackState by appContainer.playbackController.uiState.collectAsStateWithLifecycle()
+    val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+    val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+
+    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = {}
+    )
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            hasAudioPermission = granted
+            if (granted) {
+                libraryViewModel.scanDevice()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    )
+
+    val safFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                libraryViewModel.importFiles(uris)
+            }
+        }
+    )
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { treeUri ->
+            if (treeUri != null) {
+                libraryViewModel.importFolder(treeUri)
+            }
+        }
+    )
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri ->
+            if (uri != null) settingsViewModel.exportBackup(uri)
+        }
+    )
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) settingsViewModel.importBackup(uri)
+        }
+    )
+
+    // Auto-scan on launch if enabled & permission already granted
+    LaunchedEffect(hasAudioPermission, settingsState.settings.autoScanOnLaunch) {
+        if (hasAudioPermission && settingsState.settings.autoScanOnLaunch) {
+            homeViewModel.scanMediaStore()
+        }
+    }
+
+    // Surface playback errors cleanly
+    LaunchedEffect(playbackState.errorMessage) {
+        playbackState.errorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            appContainer.playbackController.clearError()
+        }
+    }
+
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = navBackStackEntry?.destination
+
+    val topNavItems = remember {
+        listOf(
+            TopNavItem(HomeRoute, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+            TopNavItem(LibraryRoute, R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
+            TopNavItem(PlaylistsRoute, R.string.nav_playlists, Icons.AutoMirrored.Filled.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic, "nav_playlists"),
+            TopNavItem(StatsRoute, R.string.nav_stats, Icons.Filled.BarChart, Icons.Outlined.BarChart, "nav_stats"),
+            TopNavItem(SettingsRoute, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+        )
+    }
+
+    val isTopLevelScreen = currentDest?.let { dest ->
+        dest.hasRoute<HomeRoute>() ||
+            dest.hasRoute<LibraryRoute>() ||
+            dest.hasRoute<PlaylistsRoute>() ||
+            dest.hasRoute<StatsRoute>() ||
+            dest.hasRoute<SettingsRoute>()
+    } ?: true
+
+    val showMiniPlayer = playbackState.currentSong != null &&
+        currentDest?.hasRoute<NowPlayingRoute>() != true &&
+        currentDest?.hasRoute<ThemeStudioRoute>() != true &&
+        currentDest?.hasRoute<WrappedReportRoute>() != true
+
+    var homeMoreSong by remember { mutableStateOf<Song?>(null) }
+    var homeTagSong by remember { mutableStateOf<Song?>(null) }
+    var homePlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var homeDetailsSong by remember { mutableStateOf<Song?>(null) }
+    var homeDeleteSong by remember { mutableStateOf<Song?>(null) }
+
+    val tokens = LocalPersonalThemeTokens.current
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = tokens.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (isTopLevelScreen || showMiniPlayer) {
+                Column {
+                    if (showMiniPlayer) {
+                        PersistentMiniPlayer(
+                            playbackState = playbackState,
+                            onOpenNowPlaying = { navController.navigate(NowPlayingRoute) },
+                            onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
+                            onSkipNext = { appContainer.playbackController.skipNext() }
+                        )
+                    }
+                    if (isTopLevelScreen) {
+                        NavigationBar(
+                            containerColor = tokens.surface,
+                            contentColor = tokens.onSurface
+                        ) {
+                            topNavItems.forEach { item ->
+                                val selected = when (item.route) {
+                                    is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                                    is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                                    is PlaylistsRoute -> currentDest?.hasRoute<PlaylistsRoute>() == true
+                                    is StatsRoute -> currentDest?.hasRoute<StatsRoute>() == true
+                                    is SettingsRoute -> currentDest?.hasRoute<SettingsRoute>() == true
+                                    else -> false
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(item.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(item.labelRes),
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = tokens.primary,
+                                        selectedTextColor = tokens.primary,
+                                        indicatorColor = tokens.primary.copy(alpha = 0.16f),
+                                        unselectedIconColor = tokens.mutedText,
+                                        unselectedTextColor = tokens.mutedText
+                                    ),
+                                    modifier = Modifier.testTag(item.tag)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            NavHost(
+                navController = navController,
+                startDestination = HomeRoute
+            ) {
+                composable<HomeRoute> {
+                    HomeScreen(
+                        viewModel = homeViewModel,
+                        playbackState = playbackState,
+                        hasAudioPermission = hasAudioPermission,
+                        onRequestPermission = { audioPermissionLauncher.launch(audioPermission) },
+                        onImportFiles = { safFilesLauncher.launch(arrayOf("audio/*")) },
+                        onImportFolder = { safFolderLauncher.launch(null) },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onOpenPlaylist = { playlistId ->
+                            navController.navigate(PlaylistDetailRoute(playlistId))
+                        },
+                        onOpenWrapped = { navController.navigate(WrappedReportRoute) },
+                        onOpenThemeStudio = { navController.navigate(ThemeStudioRoute) },
+                        onOpenLibrary = {
+                            navController.navigate(LibraryRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onOpenSongMore = { song -> homeMoreSong = song }
+                    )
+                }
+
+                composable<LibraryRoute> {
+                    LibraryScreen(
+                        viewModel = libraryViewModel,
+                        playbackState = playbackState,
+                        hasAudioPermission = hasAudioPermission,
+                        onRequestPermission = { audioPermissionLauncher.launch(audioPermission) },
+                        onImportFiles = { safFilesLauncher.launch(arrayOf("audio/*")) },
+                        onImportFolder = { safFolderLauncher.launch(null) },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onPlayNext = { song -> appContainer.playbackController.playNext(song) },
+                        onAddToQueue = { song -> appContainer.playbackController.addToQueue(song) }
+                    )
+                }
+
+                composable<PlaylistsRoute> {
+                    PlaylistsScreen(
+                        viewModel = playlistsViewModel,
+                        onOpenPlaylist = { playlistId ->
+                            navController.navigate(PlaylistDetailRoute(playlistId))
+                        }
+                    )
+                }
+
+                composable<PlaylistDetailRoute> { backStackEntry ->
+                    val route: PlaylistDetailRoute = backStackEntry.toRoute()
+                    PlaylistDetailScreen(
+                        playlistId = route.playlistId,
+                        viewModel = playlistsViewModel,
+                        playbackState = playbackState,
+                        onBack = { navController.popBackStack() },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        }
+                    )
+                }
+
+                composable<StatsRoute> {
+                    StatisticsScreen(
+                        viewModel = analyticsViewModel,
+                        onOpenWrapped = { navController.navigate(WrappedReportRoute) }
+                    )
+                }
+
+                composable<WrappedReportRoute> {
+                    WrappedReportScreen(
+                        viewModel = analyticsViewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<SettingsRoute> {
+                    SettingsScreen(
+                        viewModel = settingsViewModel,
+                        hasAudioPermission = hasAudioPermission,
+                        onRequestPermission = { audioPermissionLauncher.launch(audioPermission) },
+                        onOpenThemeStudio = { navController.navigate(ThemeStudioRoute) },
+                        onOpenTagManager = { navController.navigate(TagManagerRoute) },
+                        onExportBackup = {
+                            exportBackupLauncher.launch("personal_music_backup.json")
+                        },
+                        onImportBackup = {
+                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        }
+                    )
+                }
+
+                composable<ThemeStudioRoute> {
+                    ThemeStudioScreen(
+                        viewModel = settingsViewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<TagManagerRoute> {
+                    TagManagerScreen(
+                        viewModel = settingsViewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<NowPlayingRoute> {
+                    NowPlayingScreen(
+                        playbackState = playbackState,
+                        allTags = libraryState.allTags,
+                        manualPlaylists = libraryState.manualPlaylists,
+                        onBack = { navController.popBackStack() },
+                        onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
+                        onSeekTo = { pos -> appContainer.playbackController.seekTo(pos) },
+                        onSkipNext = { appContainer.playbackController.skipNext() },
+                        onSkipPrevious = { appContainer.playbackController.skipPrevious() },
+                        onToggleShuffle = { appContainer.playbackController.toggleShuffle() },
+                        onCycleRepeat = { appContainer.playbackController.cycleRepeatMode() },
+                        onSetSpeed = { speed -> appContainer.playbackController.setPlaybackSpeed(speed) },
+                        onStartSleepTimer = { mins -> appContainer.playbackController.startSleepTimer(mins) },
+                        onCancelSleepTimer = { appContainer.playbackController.cancelSleepTimer() },
+                        onJumpToQueueIndex = { idx -> appContainer.playbackController.jumpToQueueIndex(idx) },
+                        onRemoveFromQueue = { idx -> appContainer.playbackController.removeFromQueue(idx) },
+                        onToggleTag = { songId, tagName -> libraryViewModel.toggleTagForSong(songId, tagName) },
+                        onAddToPlaylist = { plId, songId -> libraryViewModel.addSongToPlaylist(plId, songId) },
+                        onCreatePlaylistAndAdd = { name, songId ->
+                            libraryViewModel.createPlaylistAndAddSong(name, songId)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    homeMoreSong?.let { song ->
+        SongActionBottomSheet(
+            song = song,
+            onDismiss = { homeMoreSong = null },
+            onPlayNext = { appContainer.playbackController.playNext(song) },
+            onAddToQueue = { appContainer.playbackController.addToQueue(song) },
+            onAddToPlaylist = { homePlaylistSong = song },
+            onManageTags = { homeTagSong = song },
+            onShowDetails = { homeDetailsSong = song },
+            onDeleteFromLibrary = { homeDeleteSong = song }
+        )
+    }
+
+    homeTagSong?.let { target ->
+        val freshSong = libraryState.songs.firstOrNull { it.id == target.id } ?: target
+        TagPickerDialog(
+            song = freshSong,
+            allTags = libraryState.allTags,
+            onToggleTag = { tagName -> libraryViewModel.toggleTagForSong(freshSong.id, tagName) },
+            onDismiss = { homeTagSong = null }
+        )
+    }
+
+    homePlaylistSong?.let { song ->
+        PlaylistPickerDialog(
+            song = song,
+            manualPlaylists = libraryState.manualPlaylists,
+            onSelectPlaylist = { plId -> libraryViewModel.addSongToPlaylist(plId, song.id) },
+            onCreateNewPlaylist = { name -> libraryViewModel.createPlaylistAndAddSong(name, song.id) },
+            onDismiss = { homePlaylistSong = null }
+        )
+    }
+
+    homeDetailsSong?.let { song ->
+        SongDetailsDialog(song = song, onDismiss = { homeDetailsSong = null })
+    }
+
+    homeDeleteSong?.let { song ->
+        AlertDialog(
+            onDismissRequest = { homeDeleteSong = null },
+            title = { Text("Remove from Library?") },
+            text = {
+                Text("Remove '${song.title}' from Personal Music? Your file on disk and listening history stay intact.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        libraryViewModel.deleteSongFromLibrary(song.id)
+                        homeDeleteSong = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { homeDeleteSong = null }) { Text("Cancel") }
+            }
+        )
+    }
+}

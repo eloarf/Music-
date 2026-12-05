@@ -1,0 +1,339 @@
+package com.example.data.scanner
+
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import com.example.data.database.dao.SongDao
+import com.example.data.database.entity.SongEntity
+import com.example.data.metadata.AudioMetadataReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class ScanSummary(
+    val addedCount: Int,
+    val updatedCount: Int,
+    val unavailableCount: Int,
+    val totalAvailableCount: Int
+)
+
+class MusicLibraryScanner(
+    private val context: Context,
+    private val songDao: SongDao,
+    private val metadataReader: AudioMetadataReader
+) {
+    suspend fun scanMediaStore(minDurationSec: Int): ScanSummary = withContext(Dispatchers.IO) {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.IS_MUSIC
+        )
+
+        val minDurationMs = minDurationSec.coerceAtLeast(0) * 1000L
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
+        val selectionArgs = arrayOf(minDurationMs.toString())
+
+        val presentUris = mutableListOf<String>()
+        var added = 0
+        var updated = 0
+
+        context.contentResolver.query(
+            collection,
+            projection,
+            selection,
+            selectionArgs,
+            "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+            val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
+            val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+
+            while (cursor.moveToNext()) {
+                val mediaId = cursor.getLong(idCol)
+                val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
+                val uriStr = contentUri.toString()
+                presentUris.add(uriStr)
+
+                val fileName = if (nameCol >= 0) cursor.getString(nameCol) ?: "track_$mediaId" else "track_$mediaId"
+                val rawTitle = if (titleCol >= 0) cursor.getString(titleCol) else null
+                val rawArtist = if (artistCol >= 0) cursor.getString(artistCol) else null
+                val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol) else null
+                val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else -1L
+                val rawTrack = if (trackCol >= 0) cursor.getInt(trackCol) else 0
+                val rawDur = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                val rawSize = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                val dateAdded = if (addedCol >= 0) cursor.getLong(addedCol) * 1000L else System.currentTimeMillis()
+                val lastMod = if (modCol >= 0) cursor.getLong(modCol) * 1000L else dateAdded
+                val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+
+                val existing = songDao.getSongByUri(uriStr)
+                if (existing != null && existing.lastModified == lastMod && existing.isAvailable) {
+                    continue
+                }
+
+                val extracted = metadataReader.extractMetadata(
+                    uri = contentUri,
+                    fallbackTitle = rawTitle ?: fileName.substringBeforeLast('.'),
+                    fallbackArtist = rawArtist,
+                    fallbackAlbum = rawAlbum,
+                    fallbackDurationMs = rawDur,
+                    fallbackSizeBytes = rawSize,
+                    fallbackMimeType = mimeType
+                )
+
+                val albumArtFallback = if (extracted.artworkPath == null && albumId > 0L) {
+                    ContentUris.withAppendedId(
+                        Uri.parse("content://media/external/audio/albumart"),
+                        albumId
+                    ).toString()
+                } else {
+                    extracted.artworkPath
+                }
+
+                if (existing == null) {
+                    songDao.insertSong(
+                        SongEntity(
+                            audioUri = uriStr,
+                            fileName = extracted.fileName,
+                            title = extracted.title,
+                            artist = extracted.artist,
+                            albumArtist = extracted.albumArtist,
+                            album = extracted.album,
+                            trackNumber = if (extracted.trackNumber > 0) extracted.trackNumber else rawTrack % 1000,
+                            durationMs = extracted.durationMs.coerceAtLeast(rawDur),
+                            genre = extracted.genre,
+                            year = extracted.year,
+                            artworkPath = albumArtFallback,
+                            fileSizeBytes = extracted.fileSizeBytes,
+                            dateAdded = dateAdded,
+                            lastModified = lastMod,
+                            audioFormat = extracted.audioFormat,
+                            isAvailable = true,
+                            sourceType = "MEDIASTORE"
+                        )
+                    )
+                    added++
+                } else {
+                    songDao.updateSong(
+                        existing.copy(
+                            fileName = extracted.fileName,
+                            title = extracted.title,
+                            artist = extracted.artist,
+                            albumArtist = extracted.albumArtist,
+                            album = extracted.album,
+                            trackNumber = if (extracted.trackNumber > 0) extracted.trackNumber else existing.trackNumber,
+                            durationMs = extracted.durationMs.coerceAtLeast(rawDur),
+                            genre = extracted.genre,
+                            year = if (extracted.year > 0) extracted.year else existing.year,
+                            artworkPath = albumArtFallback ?: existing.artworkPath,
+                            fileSizeBytes = extracted.fileSizeBytes,
+                            lastModified = lastMod,
+                            audioFormat = extracted.audioFormat,
+                            isAvailable = true
+                        )
+                    )
+                    updated++
+                }
+            }
+        }
+
+        // Preserve history & mark missing files unavailable instead of deleting
+        if (presentUris.isEmpty()) {
+            songDao.markAllMediaStoreSongsUnavailable()
+        } else {
+            // Avoid SQLite bind limit (>999) by checking in Kotlin
+            val existingMediaStore = songDao.getAllSongsOnce().filter { it.sourceType == "MEDIASTORE" }
+            val presentSet = presentUris.toHashSet()
+            existingMediaStore.forEach { song ->
+                if (song.audioUri !in presentSet && song.isAvailable) {
+                    songDao.setAvailability(song.id, false)
+                }
+            }
+        }
+
+        // Also verify SAF-imported files availability
+        reconcileSafSongs()
+
+        val allSongs = songDao.getAllSongsOnce()
+        ScanSummary(
+            addedCount = added,
+            updatedCount = updated,
+            unavailableCount = allSongs.count { !it.isAvailable },
+            totalAvailableCount = allSongs.count { it.isAvailable }
+        )
+    }
+
+    suspend fun importSafFiles(uris: List<Uri>): ScanSummary = withContext(Dispatchers.IO) {
+        var added = 0
+        var updated = 0
+        for (uri in uris) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val result = upsertSafUri(uri)
+            if (result == UpsertResult.ADDED) added++ else if (result == UpsertResult.UPDATED) updated++
+        }
+        val allSongs = songDao.getAllSongsOnce()
+        ScanSummary(
+            addedCount = added,
+            updatedCount = updated,
+            unavailableCount = allSongs.count { !it.isAvailable },
+            totalAvailableCount = allSongs.count { it.isAvailable }
+        )
+    }
+
+    suspend fun importSafFolder(treeUri: Uri): ScanSummary = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val docId = DocumentsContract.getTreeDocumentId(treeUri)
+        val audioUris = mutableListOf<Uri>()
+        collectAudioUrisFromTree(treeUri, docId, audioUris)
+
+        var added = 0
+        var updated = 0
+        for (uri in audioUris) {
+            val result = upsertSafUri(uri)
+            if (result == UpsertResult.ADDED) added++ else if (result == UpsertResult.UPDATED) updated++
+        }
+        val allSongs = songDao.getAllSongsOnce()
+        ScanSummary(
+            addedCount = added,
+            updatedCount = updated,
+            unavailableCount = allSongs.count { !it.isAvailable },
+            totalAvailableCount = allSongs.count { it.isAvailable }
+        )
+    }
+
+    suspend fun reconcileSafSongs(): Int = withContext(Dispatchers.IO) {
+        var markedUnavailable = 0
+        val safSongs = songDao.getAllSongsOnce().filter { it.sourceType == "SAF" }
+        for (song in safSongs) {
+            val accessible = isUriAccessible(Uri.parse(song.audioUri))
+            if (song.isAvailable != accessible) {
+                songDao.setAvailability(song.id, accessible)
+                if (!accessible) markedUnavailable++
+            }
+        }
+        markedUnavailable
+    }
+
+    private fun isUriAccessible(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun collectAudioUrisFromTree(treeUri: Uri, parentDocId: String, out: MutableList<Uri>) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    if (idCol < 0 || mimeCol < 0) continue
+                    val childId = cursor.getString(idCol)
+                    val mime = cursor.getString(mimeCol) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        collectAudioUrisFromTree(treeUri, childId, out)
+                    } else if (mime.startsWith("audio/") || mime == "application/ogg") {
+                        out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
+                    }
+                }
+            }
+        }
+    }
+
+    private enum class UpsertResult { ADDED, UPDATED, UNCHANGED }
+
+    private suspend fun upsertSafUri(uri: Uri): UpsertResult {
+        val uriStr = uri.toString()
+        val existing = songDao.getSongByUri(uriStr)
+        val extracted = metadataReader.extractMetadata(uri)
+        val now = System.currentTimeMillis()
+        return if (existing == null) {
+            songDao.insertSong(
+                SongEntity(
+                    audioUri = uriStr,
+                    fileName = extracted.fileName,
+                    title = extracted.title,
+                    artist = extracted.artist,
+                    albumArtist = extracted.albumArtist,
+                    album = extracted.album,
+                    trackNumber = extracted.trackNumber,
+                    durationMs = extracted.durationMs,
+                    genre = extracted.genre,
+                    year = extracted.year,
+                    artworkPath = extracted.artworkPath,
+                    fileSizeBytes = extracted.fileSizeBytes,
+                    dateAdded = now,
+                    lastModified = now,
+                    audioFormat = extracted.audioFormat,
+                    isAvailable = true,
+                    sourceType = "SAF"
+                )
+            )
+            UpsertResult.ADDED
+        } else {
+            songDao.updateSong(
+                existing.copy(
+                    fileName = extracted.fileName,
+                    title = extracted.title,
+                    artist = extracted.artist,
+                    albumArtist = extracted.albumArtist,
+                    album = extracted.album,
+                    trackNumber = extracted.trackNumber,
+                    durationMs = extracted.durationMs,
+                    genre = extracted.genre,
+                    year = extracted.year,
+                    artworkPath = extracted.artworkPath ?: existing.artworkPath,
+                    fileSizeBytes = extracted.fileSizeBytes,
+                    lastModified = now,
+                    audioFormat = extracted.audioFormat,
+                    isAvailable = true
+                )
+            )
+            UpsertResult.UPDATED
+        }
+    }
+}

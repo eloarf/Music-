@@ -1,0 +1,68 @@
+package com.example.ui.analytics
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.analytics.WrappedPeriod
+import com.example.analytics.WrappedReport
+import com.example.core.AppContainer
+import com.example.data.model.ListeningStatsSummary
+import com.example.data.model.toDomain
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class StatsWindow(val label: String, val days: Int?) {
+    SEVEN_DAYS("7 Days", 7),
+    THIRTY_DAYS("30 Days", 30),
+    ALL_TIME("All Time", null)
+}
+
+class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val _selectedWindow = MutableStateFlow(StatsWindow.SEVEN_DAYS)
+    val selectedWindow: StateFlow<StatsWindow> = _selectedWindow.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val statsState: StateFlow<ListeningStatsSummary> = _selectedWindow
+        .flatMapLatest { window -> container.analyticsRepository.observeStats(window.days) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ListeningStatsSummary()
+        )
+
+    private val _wrappedPeriod = MutableStateFlow(WrappedPeriod.ALL_TIME)
+    val wrappedPeriod: StateFlow<WrappedPeriod> = _wrappedPeriod.asStateFlow()
+
+    private val _wrappedReport = MutableStateFlow<WrappedReport?>(null)
+    val wrappedReport: StateFlow<WrappedReport?> = _wrappedReport.asStateFlow()
+
+    init {
+        refreshWrappedReport(WrappedPeriod.ALL_TIME)
+    }
+
+    fun selectWindow(window: StatsWindow) {
+        _selectedWindow.value = window
+    }
+
+    fun refreshWrappedReport(period: WrappedPeriod) {
+        _wrappedPeriod.value = period
+        viewModelScope.launch {
+            _wrappedReport.value = container.wrappedReportGenerator.generate(period)
+        }
+    }
+
+    fun playSongById(songId: Long) {
+        viewModelScope.launch {
+            val entity = container.musicRepository.getSongById(songId) ?: return@launch
+            if (!entity.isAvailable) return@launch
+            val domain = entity.toDomain()
+            container.playbackController.playSongs(listOf(domain), 0, "STATS_TOP")
+        }
+    }
+}

@@ -1,0 +1,266 @@
+package com.example.ui.playlists
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.database.entity.PlaylistEntity
+import com.example.data.model.Song
+import com.example.playback.PlaybackUiState
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SongRowItem
+import com.example.ui.theme.LocalPersonalThemeTokens
+
+@Composable
+fun PlaylistDetailScreen(
+    playlistId: Long,
+    viewModel: PlaylistsViewModel,
+    playbackState: PlaybackUiState,
+    onBack: () -> Unit,
+    onPlaySongs: (List<Song>, Int, String) -> Unit
+) {
+    val playlist by viewModel.observePlaylist(playlistId).collectAsStateWithLifecycle(initialValue = null)
+    val songs by viewModel.observePlaylistSongs(playlistId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val tokens = LocalPersonalThemeTokens.current
+
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var renameDialogOpen by remember { mutableStateOf(false) }
+
+    val pl = playlist
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(tokens.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = tokens.onBackground)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pl?.name ?: "Playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = tokens.onBackground
+                )
+                Text(
+                    text = if (pl?.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
+                        "Smart #Tags: ${pl.smartTagQuery ?: ""} · ${songs.size} tracks"
+                    } else {
+                        "${songs.size} tracks"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+            }
+            if (pl != null) {
+                IconButton(onClick = { renameDialogOpen = true }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename playlist", tint = tokens.onBackground)
+                }
+                Box {
+                    IconButton(onClick = { sortMenuOpen = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort playlist", tint = tokens.onBackground)
+                    }
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        listOf(
+                            PlaylistEntity.SORT_CUSTOM to "Custom Order",
+                            PlaylistEntity.SORT_TITLE_ASC to "Title A–Z",
+                            PlaylistEntity.SORT_ARTIST_ASC to "Artist",
+                            PlaylistEntity.SORT_RECENTLY_ADDED to "Recently Added",
+                            PlaylistEntity.SORT_DURATION_DESC to "Duration"
+                        ).forEach { (key, label) ->
+                            DropdownMenuItem(
+                                text = { Text(if (pl.sortPreference == key) "✓ $label" else label) },
+                                onClick = {
+                                    viewModel.updateSortPreference(pl, key)
+                                    sortMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (songs.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = tokens.screenPadding, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = { onPlaySongs(songs, 0, "PLAYLIST:${pl?.name ?: "Playlist"}") },
+                    modifier = Modifier.weight(1f),
+                    shape = tokens.pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primary,
+                        contentColor = tokens.onPrimary
+                    )
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Play All")
+                }
+                OutlinedButton(
+                    onClick = { onPlaySongs(songs.shuffled(), 0, "PLAYLIST:${pl?.name ?: "Playlist"}") },
+                    modifier = Modifier.weight(1f),
+                    shape = tokens.pillShape
+                ) {
+                    Icon(Icons.Default.Shuffle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Shuffle")
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = tokens.screenPadding,
+                end = tokens.screenPadding,
+                top = 6.dp,
+                bottom = 110.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
+        ) {
+            if (songs.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No tracks in this playlist",
+                        subtitle = if (pl?.playlistType == PlaylistEntity.TYPE_SMART_TAG) {
+                            "Tag songs in your Library with matching #hashtags and they will appear here automatically."
+                        } else {
+                            "Open the menu on any song in your Library to add it to this playlist."
+                        }
+                    )
+                }
+            } else {
+                val isManualCustomOrder = pl?.playlistType == PlaylistEntity.TYPE_MANUAL &&
+                    pl.sortPreference == PlaylistEntity.SORT_CUSTOM
+                itemsIndexed(songs, key = { _, s -> s.id }) { index, song ->
+                    Column {
+                        SongRowItem(
+                            song = song,
+                            isCurrent = playbackState.currentSong?.id == song.id,
+                            isPlaying = playbackState.isPlaying,
+                            onPlayClick = { onPlaySongs(songs, index, "PLAYLIST:${pl?.name ?: "Playlist"}") },
+                            onMoreClick = {
+                                if (pl?.playlistType == PlaylistEntity.TYPE_MANUAL) {
+                                    viewModel.removeSongFromPlaylist(playlistId, song.id)
+                                }
+                            }
+                        )
+                        if (isManualCustomOrder) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                IconButton(
+                                    enabled = index > 0,
+                                    onClick = { viewModel.moveSongInPlaylist(playlistId, songs, index, index - 1) }
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up")
+                                }
+                                IconButton(
+                                    enabled = index < songs.lastIndex,
+                                    onClick = { viewModel.moveSongInPlaylist(playlistId, songs, index, index + 1) }
+                                ) {
+                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down")
+                                }
+                                IconButton(
+                                    onClick = { viewModel.removeSongFromPlaylist(playlistId, song.id) }
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from playlist")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (renameDialogOpen && pl != null) {
+        var newName by remember(pl) { mutableStateOf(pl.name) }
+        var newDesc by remember(pl) { mutableStateOf(pl.description) }
+        AlertDialog(
+            onDismissRequest = { renameDialogOpen = false },
+            title = { Text("Edit Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Name") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newDesc,
+                        onValueChange = { newDesc = it },
+                        label = { Text("Description") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        viewModel.renamePlaylist(pl, newName, newDesc)
+                        renameDialogOpen = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogOpen = false }) { Text("Cancel") }
+            }
+        )
+    }
+}

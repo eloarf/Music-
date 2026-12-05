@@ -1,0 +1,566 @@
+package com.example.ui.components
+
+import android.net.Uri
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.core.FormatUtils
+import com.example.data.model.Song
+import com.example.playback.PlaybackUiState
+import com.example.themes.ArtworkPresentation
+import com.example.themes.ThemeFamily
+import com.example.ui.theme.LocalPersonalThemeTokens
+import java.io.File
+
+@Composable
+fun ThemedCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val bg = containerColor ?: tokens.surface
+    val border = if (tokens.cardBorderWidth > 0.dp) {
+        BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor)
+    } else null
+
+    Surface(
+        modifier = modifier.then(
+            if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+        ),
+        shape = tokens.cardShape,
+        color = bg,
+        contentColor = tokens.onSurface,
+        border = border,
+        shadowElevation = tokens.cardElevation
+    ) {
+        Column(
+            modifier = Modifier.padding(tokens.cardPadding),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun ArtworkImage(
+    artworkPath: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 52.dp,
+    spinWhenPlaying: Boolean = false,
+    isPlaying: Boolean = false,
+    overrideShape: Shape? = null
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val shape = overrideShape ?: tokens.artworkShape
+    val isTilted = tokens.config.artworkPresentation == ArtworkPresentation.TILTING_STACK && overrideShape == null
+
+    val infiniteTransition = rememberInfiniteTransition(label = "art_spin")
+    val angle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "vinyl_angle"
+    )
+    val rotation = if (spinWhenPlaying && isPlaying) angle else 0f
+
+    val model: Any? = artworkPath?.let { path ->
+        when {
+            path.startsWith("content://") -> Uri.parse(path)
+            File(path).exists() -> File(path)
+            else -> null
+        }
+    }
+
+    Box(modifier = modifier.size(size)) {
+        if (isTilted) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .offset(x = 3.dp, y = 3.dp)
+                    .clip(shape)
+                    .background(tokens.accent.copy(alpha = 0.45f))
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .rotate(rotation)
+                .clip(shape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            tokens.primary.copy(alpha = 0.28f),
+                            tokens.accent.copy(alpha = 0.28f)
+                        )
+                    )
+                )
+                .border(
+                    width = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 1.5.dp else 0.5.dp,
+                    color = tokens.onSurface.copy(alpha = 0.14f),
+                    shape = shape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (model != null) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = "$title artwork",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Audiotrack,
+                    contentDescription = "$title placeholder artwork",
+                    tint = tokens.primary,
+                    modifier = Modifier.size(size * 0.45f)
+                )
+            }
+
+            if (tokens.config.artworkPresentation == ArtworkPresentation.CIRCLE_VINYL) {
+                Box(
+                    modifier = Modifier
+                        .size(size * 0.24f)
+                        .clip(CircleShape)
+                        .background(tokens.background)
+                        .border(1.dp, tokens.onSurface.copy(alpha = 0.35f), CircleShape)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRowItem(
+    song: Song,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onPlayClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val rowBg = when {
+        isCurrent -> tokens.primary.copy(alpha = 0.14f)
+        !song.isAvailable -> tokens.surfaceVariant.copy(alpha = 0.45f)
+        else -> tokens.surface
+    }
+    val border = if (isCurrent) {
+        BorderStroke(1.5.dp, tokens.primary)
+    } else if (tokens.cardBorderWidth > 0.dp) {
+        BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor)
+    } else null
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("song_row_${song.id}")
+            .clickable(enabled = song.isAvailable, onClick = onPlayClick),
+        shape = tokens.cardShape,
+        color = rowBg,
+        border = border,
+        shadowElevation = if (isCurrent) 2.dp else 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ArtworkImage(
+                artworkPath = song.artworkPath,
+                title = song.title,
+                size = 48.dp,
+                spinWhenPlaying = isCurrent,
+                isPlaying = isCurrent && isPlaying
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (song.isAvailable) {
+                            if (isCurrent) tokens.primary else tokens.onSurface
+                        } else {
+                            tokens.mutedText
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!song.isAvailable) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = "File unavailable",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${song.artist} · ${song.album}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (song.tags.isNotEmpty() || !song.isAvailable) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!song.isAvailable) {
+                            Text(
+                                text = "UNAVAILABLE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        song.tags.take(3).forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(tokens.pillShape)
+                                    .background(Color(tag.colorHex.toInt()).copy(alpha = 0.18f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "#${tag.name}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = FormatUtils.formatDuration(song.durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.mutedText
+                )
+                Text(
+                    text = song.audioFormat,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.accent
+                )
+            }
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.testTag("song_more_${song.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Track options for ${song.title}",
+                    tint = tokens.mutedText
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PersistentMiniPlayer(
+    playbackState: PlaybackUiState,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val song = playbackState.currentSong ?: return
+    val tokens = LocalPersonalThemeTokens.current
+    val progress = if (playbackState.durationMs > 0L) {
+        (playbackState.positionMs.toFloat() / playbackState.durationMs).coerceIn(0f, 1f)
+    } else 0f
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("persistent_mini_player")
+            .clickable(onClick = onOpenNowPlaying),
+        shape = tokens.cardShape,
+        color = tokens.surfaceVariant,
+        border = BorderStroke(
+            width = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 2.dp else 1.dp,
+            color = tokens.primary.copy(alpha = 0.45f)
+        ),
+        shadowElevation = 6.dp
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ArtworkImage(
+                    artworkPath = song.artworkPath,
+                    title = song.title,
+                    size = 42.dp,
+                    spinWhenPlaying = true,
+                    isPlaying = playbackState.isPlaying
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = tokens.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = song.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.testTag("mini_player_play_pause")
+                ) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                        tint = tokens.primary
+                    )
+                }
+                IconButton(
+                    onClick = onSkipNext,
+                    modifier = Modifier.testTag("mini_player_next")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Next track",
+                        tint = tokens.onSurface
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp),
+                color = tokens.primary,
+                trackColor = tokens.onSurface.copy(alpha = 0.12f)
+            )
+        }
+    }
+}
+
+@Composable
+fun PermissionAndImportCard(
+    hasAudioPermission: Boolean,
+    isScanning: Boolean,
+    onRequestPermission: () -> Unit,
+    onScanDevice: () -> Unit,
+    onImportFiles: () -> Unit,
+    onImportFolder: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    ThemedCard(
+        modifier = modifier.fillMaxWidth(),
+        containerColor = tokens.surfaceVariant
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.LibraryMusic,
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(28.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (hasAudioPermission) "Local Audio Library" else "Audio Access Needed",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.onSurface
+                )
+                Text(
+                    text = if (hasAudioPermission) {
+                        "Scan device music via MediaStore or pick folders/files privately."
+                    } else {
+                        "Grant audio permission to scan device music, or import files directly with zero permissions."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!hasAudioPermission) {
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("grant_audio_permission_button"),
+                    shape = tokens.pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primary,
+                        contentColor = tokens.onPrimary
+                    )
+                ) {
+                    Text("Allow Audio")
+                }
+            } else {
+                Button(
+                    onClick = onScanDevice,
+                    enabled = !isScanning,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("scan_library_button"),
+                    shape = tokens.pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primary,
+                        contentColor = tokens.onPrimary
+                    )
+                ) {
+                    Text(if (isScanning) "Scanning…" else "Scan Device")
+                }
+            }
+            OutlinedButton(
+                onClick = onImportFiles,
+                modifier = Modifier.testTag("import_audio_files_button"),
+                shape = tokens.pillShape
+            ) {
+                Text("Files")
+            }
+            OutlinedButton(
+                onClick = onImportFolder,
+                modifier = Modifier.testTag("import_audio_folder_button"),
+                shape = tokens.pillShape
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = "Import folder",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyStateCard(
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    ThemedCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Default.Audiotrack,
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(40.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = tokens.onSurface
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.mutedText
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = onAction,
+                    shape = tokens.pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primary,
+                        contentColor = tokens.onPrimary
+                    )
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}

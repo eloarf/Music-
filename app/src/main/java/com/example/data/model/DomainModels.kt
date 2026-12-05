@@ -1,0 +1,130 @@
+package com.example.data.model
+
+import com.example.data.database.entity.ListeningSessionEntity
+import com.example.data.database.entity.PlaylistEntity
+import com.example.data.database.entity.SongEntity
+import com.example.data.database.entity.TagEntity
+import kotlinx.serialization.Serializable
+
+data class Song(
+    val id: Long,
+    val audioUri: String,
+    val fileName: String,
+    val title: String,
+    val artist: String,
+    val albumArtist: String,
+    val album: String,
+    val trackNumber: Int,
+    val durationMs: Long,
+    val genre: String,
+    val year: Int,
+    val artworkPath: String?,
+    val fileSizeBytes: Long,
+    val dateAdded: Long,
+    val lastModified: Long,
+    val audioFormat: String,
+    val contentHash: String?,
+    val isAvailable: Boolean,
+    val sourceType: String,
+    val tags: List<TagEntity> = emptyList()
+)
+
+fun SongEntity.toDomain(tags: List<TagEntity> = emptyList()): Song = Song(
+    id = id,
+    audioUri = audioUri,
+    fileName = fileName,
+    title = title,
+    artist = artist,
+    albumArtist = albumArtist,
+    album = album,
+    trackNumber = trackNumber,
+    durationMs = durationMs,
+    genre = genre,
+    year = year,
+    artworkPath = artworkPath,
+    fileSizeBytes = fileSizeBytes,
+    dateAdded = dateAdded,
+    lastModified = lastModified,
+    audioFormat = audioFormat,
+    contentHash = contentHash,
+    isAvailable = isAvailable,
+    sourceType = sourceType,
+    tags = tags
+)
+
+data class PlaylistModel(
+    val entity: PlaylistEntity,
+    val songCount: Int,
+    val previewArtworkPath: String? = null
+) {
+    val id: Long get() = entity.id
+    val name: String get() = entity.name
+    val description: String get() = entity.description
+    val isSmart: Boolean get() = entity.playlistType == PlaylistEntity.TYPE_SMART_TAG
+    val smartTags: List<String>
+        get() = entity.smartTagQuery
+            ?.split(",")
+            ?.map { it.trim().removePrefix("#").lowercase() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+}
+
+@Serializable
+enum class RepeatModePref {
+    OFF, ALL, ONE
+}
+
+enum class LibrarySortOption(val label: String) {
+    TITLE("Title A–Z"),
+    ARTIST("Artist"),
+    ALBUM("Album"),
+    RECENTLY_ADDED("Recently Added"),
+    DURATION("Duration")
+}
+
+@Serializable
+data class UserSettings(
+    val activeThemeId: String = "minimal_obsidian",
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatModePref = RepeatModePref.OFF,
+    val playbackSpeed: Float = 1.0f,
+    val pauseOnAudioFocusLoss: Boolean = true,
+    val gaplessPlayback: Boolean = true,
+    val minScanDurationSec: Int = 5,
+    val autoScanOnLaunch: Boolean = true,
+    val showUnavailableTracks: Boolean = true,
+    val qualifiedPlayMinSeconds: Int = 30,
+    val trackListeningHistory: Boolean = true
+)
+
+data class ListeningStatsSummary(
+    val totalListenedMs: Long = 0L,
+    val qualifiedPlays: Int = 0,
+    val totalSessions: Int = 0,
+    val completedSessions: Int = 0,
+    val skippedSessions: Int = 0,
+    val uniqueSongs: Int = 0,
+    val uniqueArtists: Int = 0,
+    val currentStreakDays: Int = 0,
+    val topSongs: List<TopEntityStat> = emptyList(),
+    val topArtists: List<TopEntityStat> = emptyList(),
+    val topGenres: List<TopEntityStat> = emptyList(),
+    val dailyBars: List<DailyStatPoint> = emptyList(),
+    val recentSessions: List<ListeningSessionEntity> = emptyList()
+)
+
+data class TopEntityStat(
+    val name: String,
+    val subtitle: String = "",
+    val playCount: Int,
+    val totalMs: Long,
+    val artworkPath: String? = null,
+    val songId: Long? = null
+)
+
+data class DailyStatPoint(
+    val dateKey: String,
+    val label: String,
+    val totalMs: Long,
+    val playCount: Int
+)
