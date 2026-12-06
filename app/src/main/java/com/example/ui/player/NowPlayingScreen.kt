@@ -1,5 +1,7 @@
 package com.example.ui.player
 
+import android.net.Uri
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -54,9 +56,11 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -65,9 +69,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,23 +82,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.core.FormatUtils
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.RepeatModePref
 import com.example.data.model.Song
+import com.example.playback.PlaybackProgress
 import com.example.playback.PlaybackUiState
 import com.example.themes.NowPlayingStyle
 import com.example.themes.PlaybackControlStyle
@@ -100,11 +115,14 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.TagPickerDialog
 import com.example.ui.theme.LocalPersonalThemeTokens
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NowPlayingScreen(
     playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     allTags: List<TagEntity>,
     allGenres: List<GenreEntity>,
     manualPlaylists: List<PlaylistModel>,
@@ -130,12 +148,62 @@ fun NowPlayingScreen(
     onQuickJournal: (Song) -> Unit = {},
     styleOverride: NowPlayingStyle? = null,
     onChangeStyleOverride: (NowPlayingStyle?) -> Unit = {},
+    artworkBackgroundEnabled: Boolean = false,
+    onToggleArtworkBackground: (Boolean) -> Unit = {},
     onToggleFavorite: (Long) -> Unit = {},
     onSetRating: (Long, Int) -> Unit = { _, _ -> }
 ) {
-    val tokens = LocalPersonalThemeTokens.current
+    val baseTokens = LocalPersonalThemeTokens.current
+    val context = LocalContext.current
     val song = playbackState.currentSong
-    val activeStyle = styleOverride ?: tokens.config.nowPlayingStyle
+    val artworkPath = song?.artworkPath?.takeIf { it.isNotBlank() }
+    val isArtworkBackdropActive = artworkBackgroundEnabled && artworkPath != null
+
+    var extractedPalette by remember(artworkPath, artworkBackgroundEnabled) {
+        mutableStateOf<ArtworkPaletteColors?>(null)
+    }
+    LaunchedEffect(artworkPath, artworkBackgroundEnabled) {
+        extractedPalette = if (artworkBackgroundEnabled && artworkPath != null) {
+            ArtworkPaletteHelper.extractPalette(context, artworkPath)
+        } else {
+            null
+        }
+    }
+
+    val topScrimColor by animateColorAsState(
+        targetValue = extractedPalette?.topScrim ?: Color(0xB80E1118),
+        animationSpec = tween(280),
+        label = "np_top_scrim"
+    )
+    val bottomScrimColor by animateColorAsState(
+        targetValue = extractedPalette?.bottomScrim ?: Color(0xE80A0C12),
+        animationSpec = tween(280),
+        label = "np_bottom_scrim"
+    )
+    val animatedAccent by animateColorAsState(
+        targetValue = extractedPalette?.accentColor ?: baseTokens.primary,
+        animationSpec = tween(280),
+        label = "np_backdrop_accent"
+    )
+
+    val effectiveTokens = remember(isArtworkBackdropActive, baseTokens, animatedAccent) {
+        if (isArtworkBackdropActive) {
+            baseTokens.copy(
+                primary = animatedAccent,
+                onPrimary = Color(0xFF0A0C12),
+                onBackground = Color(0xFFF8FAFC),
+                onSurface = Color(0xFFF8FAFC),
+                mutedText = Color(0xFFCBD5E1),
+                surface = Color(0xFF151923).copy(alpha = 0.84f),
+                surfaceVariant = Color(0xFF212736).copy(alpha = 0.78f),
+                cardBorderColor = Color.White.copy(alpha = 0.16f)
+            )
+        } else {
+            baseTokens
+        }
+    }
+
+    val activeStyle = styleOverride ?: baseTokens.config.nowPlayingStyle
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
@@ -145,76 +213,146 @@ fun NowPlayingScreen(
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showStyleDialog by remember { mutableStateOf(false) }
 
-    val bgBrush = Brush.verticalGradient(
-        listOf(
-            tokens.primary.copy(alpha = 0.22f),
-            tokens.background,
-            tokens.background
+    val defaultBgBrush = remember(baseTokens.primary, baseTokens.background) {
+        Brush.verticalGradient(
+            listOf(
+                baseTokens.primary.copy(alpha = 0.22f),
+                baseTokens.background,
+                baseTokens.background
+            )
         )
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgBrush)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = tokens.screenPadding, vertical = 10.dp),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Top Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("now_playing_close_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Collapse Now Playing",
-                    tint = tokens.onBackground
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "NOW PLAYING",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.mutedText
-                )
-                Text(
-                    text = playbackState.playbackSource,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row {
-                IconButton(
-                    onClick = { showStyleDialog = true },
-                    modifier = Modifier.testTag("now_playing_style_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Style,
-                        contentDescription = "Switch Now Playing layout",
-                        tint = if (styleOverride != null) tokens.primary else tokens.onBackground
-                    )
-                }
-                IconButton(
-                    onClick = { showQueueSheet = true },
-                    modifier = Modifier.testTag("now_playing_queue_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.QueueMusic,
-                        contentDescription = "Open playback queue",
-                        tint = tokens.onBackground
-                    )
-                }
-            }
+    }
+    val backdropRequest = remember(artworkPath, isArtworkBackdropActive, context) {
+        if (isArtworkBackdropActive && artworkPath != null) {
+            val data: Any = if (artworkPath.startsWith("content://")) Uri.parse(artworkPath) else File(artworkPath)
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(360)
+                .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(false)
+                .build()
+        } else {
+            null
         }
+    }
+    val scrimBrush = remember(topScrimColor, bottomScrimColor) {
+        Brush.verticalGradient(listOf(topScrimColor, bottomScrimColor, bottomScrimColor))
+    }
+
+    CompositionLocalProvider(LocalPersonalThemeTokens provides effectiveTokens) {
+        val tokens = LocalPersonalThemeTokens.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(baseTokens.background)
+        ) {
+            if (backdropRequest != null) {
+                AsyncImage(
+                    model = backdropRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                        }
+                        .blur(28.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scrimBrush)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(defaultBgBrush)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = tokens.screenPadding, vertical = 10.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Top Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("now_playing_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Collapse Now Playing",
+                            tint = tokens.onBackground
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "NOW PLAYING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedText
+                        )
+                        Text(
+                            text = playbackState.playbackSource,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row {
+                        IconButton(
+                            onClick = { onToggleArtworkBackground(!artworkBackgroundEnabled) },
+                            modifier = Modifier.testTag("now_playing_artwork_bg_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Wallpaper,
+                                contentDescription = if (artworkBackgroundEnabled) {
+                                    "Disable artwork backdrop"
+                                } else {
+                                    "Enable artwork backdrop"
+                                },
+                                tint = if (artworkBackgroundEnabled) tokens.primary else tokens.onBackground
+                            )
+                        }
+                        IconButton(
+                            onClick = { showStyleDialog = true },
+                            modifier = Modifier.testTag("now_playing_style_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Style,
+                                contentDescription = "Switch Now Playing layout",
+                                tint = if (styleOverride != null) tokens.primary else tokens.onBackground
+                            )
+                        }
+                        IconButton(
+                            onClick = { showQueueSheet = true },
+                            modifier = Modifier.testTag("now_playing_queue_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QueueMusic,
+                                contentDescription = "Open playback queue",
+                                tint = tokens.onBackground
+                            )
+                        }
+                    }
+                }
 
         if (song == null) {
             Box(
@@ -241,7 +379,7 @@ fun NowPlayingScreen(
                 NowPlayingStyle.CASSETTE_DECK -> CassetteDeckVisualizer(
                     song = song,
                     isPlaying = playbackState.isPlaying,
-                    positionMs = playbackState.positionMs,
+                    progressFlow = progressFlow,
                     durationMs = playbackState.durationMs
                 )
                 NowPlayingStyle.VINYL_DISC -> VinylDiscVisualizer(
@@ -330,7 +468,7 @@ fun NowPlayingScreen(
             // 5-Star Rating Strip
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 (1..5).forEach { star ->
                     val filled = star <= song.rating
@@ -340,14 +478,14 @@ fun NowPlayingScreen(
                             onSetRating(song.id, next)
                         },
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(48.dp)
                             .testTag("now_playing_star_$star")
                     ) {
                         Icon(
                             imageVector = if (filled) Icons.Default.Star else Icons.Default.StarBorder,
                             contentDescription = "Rate $star star",
                             tint = if (filled) tokens.accent else tokens.mutedText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -416,47 +554,12 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Scrubber
-            val maxDur = playbackState.durationMs.coerceAtLeast(1L)
-            var isSeeking by remember { mutableStateOf(false) }
-            var sliderPos by remember(playbackState.positionMs) {
-                mutableFloatStateOf(playbackState.positionMs.toFloat())
-            }
-
-            Slider(
-                value = if (isSeeking) sliderPos else playbackState.positionMs.toFloat().coerceIn(0f, maxDur.toFloat()),
-                onValueChange = {
-                    isSeeking = true
-                    sliderPos = it
-                },
-                onValueChangeFinished = {
-                    isSeeking = false
-                    onSeekTo(sliderPos.toLong())
-                },
-                valueRange = 0f..maxDur.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = tokens.primary,
-                    activeTrackColor = tokens.primary,
-                    inactiveTrackColor = tokens.onSurface.copy(alpha = 0.18f)
-                ),
-                modifier = Modifier.testTag("now_playing_slider")
+            // Scrubber isolated into leaf composable so 250ms ticks do not recompose NowPlayingScreen
+            NowPlayingScrubber(
+                progressFlow = progressFlow,
+                fallbackDurationMs = playbackState.durationMs,
+                onSeekTo = onSeekTo
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = FormatUtils.formatDuration(if (isSeeking) sliderPos.toLong() else playbackState.positionMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.mutedText
-                )
-                Text(
-                    text = FormatUtils.formatDuration(playbackState.durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.mutedText
-                )
-            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -651,7 +754,10 @@ fun NowPlayingScreen(
                 }
             }
         }
-    }
+            }
+        }
+
+        val dialogTokens = tokens
 
     if (showQueueSheet) {
         ModalBottomSheet(
@@ -666,7 +772,11 @@ fun NowPlayingScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
                 LazyColumn(modifier = Modifier.height(340.dp)) {
-                    itemsIndexed(playbackState.queue) { index, qSong ->
+                    itemsIndexed(
+                        items = playbackState.queue,
+                        key = { index, qSong -> "${index}_${qSong.id}" },
+                        contentType = { _, _ -> "queue_song" }
+                    ) { index, qSong ->
                         val active = index == playbackState.currentIndex
                         Row(
                             modifier = Modifier
@@ -805,9 +915,30 @@ fun NowPlayingScreen(
     if (showStyleDialog) {
         AlertDialog(
             onDismissRequest = { showStyleDialog = false },
-            title = { Text("Now Playing Layout") },
+            title = { Text("Now Playing Appearance") },
             text = {
                 Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Artwork Backdrop", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Blur album cover behind Now Playing controls",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = dialogTokens.mutedText
+                            )
+                        }
+                        Switch(
+                            checked = artworkBackgroundEnabled,
+                            onCheckedChange = onToggleArtworkBackground
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     TextButton(
                         onClick = {
                             onChangeStyleOverride(null)
@@ -815,7 +946,7 @@ fun NowPlayingScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (styleOverride == null) "✓ Theme Default (${tokens.config.nowPlayingStyle.label})" else "Theme Default (${tokens.config.nowPlayingStyle.label})")
+                        Text(if (styleOverride == null) "✓ Theme Default (${baseTokens.config.nowPlayingStyle.label})" else "Theme Default (${baseTokens.config.nowPlayingStyle.label})")
                     }
                     NowPlayingStyle.entries.forEach { st ->
                         TextButton(
@@ -835,27 +966,84 @@ fun NowPlayingScreen(
             }
         )
     }
+    }
+}
+
+@Composable
+private fun NowPlayingScrubber(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    onSeekTo: (Long) -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val prog by progressFlow.collectAsStateWithLifecycle()
+    val durationMs = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val maxDur = durationMs.coerceAtLeast(1L)
+
+    var isSeeking by remember { mutableStateOf(false) }
+    var sliderPos by remember { mutableFloatStateOf(0f) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Slider(
+            value = if (isSeeking) sliderPos else prog.positionMs.toFloat().coerceIn(0f, maxDur.toFloat()),
+            onValueChange = {
+                isSeeking = true
+                sliderPos = it
+            },
+            onValueChangeFinished = {
+                isSeeking = false
+                onSeekTo(sliderPos.toLong())
+            },
+            valueRange = 0f..maxDur.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = tokens.primary,
+                activeTrackColor = tokens.primary,
+                inactiveTrackColor = tokens.onSurface.copy(alpha = 0.18f)
+            ),
+            modifier = Modifier.testTag("now_playing_slider")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = FormatUtils.formatDuration(if (isSeeking) sliderPos.toLong() else prog.positionMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.mutedText
+            )
+            Text(
+                text = FormatUtils.formatDuration(durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.mutedText
+            )
+        }
+    }
 }
 
 @Composable
 private fun CassetteDeckVisualizer(
     song: Song,
     isPlaying: Boolean,
-    positionMs: Long,
+    progressFlow: StateFlow<PlaybackProgress>,
     durationMs: Long
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    val inf = rememberInfiniteTransition(label = "cassette_spin")
-    val reelAngle by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "reel_angle"
-    )
-    val activeAngle = if (isPlaying) reelAngle else 0f
+    val activeAngle: Float = if (isPlaying) {
+        val inf = rememberInfiniteTransition(label = "cassette_spin")
+        val reelAngle by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "reel_angle"
+        )
+        reelAngle
+    } else {
+        0f
+    }
 
     Surface(
         modifier = Modifier
@@ -926,16 +1114,9 @@ private fun CassetteDeckVisualizer(
                             color = tokens.accent
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = FormatUtils.formatDuration(positionMs),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = tokens.onBackground
-                        )
-                        val pct = if (durationMs > 0L) ((positionMs * 100) / durationMs).toInt() else 0
-                        Text(
-                            text = "$pct% TAPE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.mutedText
+                        CassetteTimeReadout(
+                            progressFlow = progressFlow,
+                            fallbackDurationMs = durationMs
                         )
                     }
                     CassetteReel(angle = activeAngle, accent = tokens.primary, ring = tokens.secondary)
@@ -971,11 +1152,32 @@ private fun CassetteDeckVisualizer(
 }
 
 @Composable
+private fun CassetteTimeReadout(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val prog by progressFlow.collectAsStateWithLifecycle()
+    val effectiveDuration = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    Text(
+        text = FormatUtils.formatDuration(prog.positionMs),
+        style = MaterialTheme.typography.titleMedium,
+        color = tokens.onBackground
+    )
+    val pct = if (effectiveDuration > 0L) ((prog.positionMs * 100) / effectiveDuration).toInt() else 0
+    Text(
+        text = "$pct% TAPE",
+        style = MaterialTheme.typography.labelSmall,
+        color = tokens.mutedText
+    )
+}
+
+@Composable
 private fun CassetteReel(angle: Float, accent: Color, ring: Color) {
     Canvas(
         modifier = Modifier
             .size(56.dp)
-            .rotate(angle)
+            .graphicsLayer { rotationZ = angle }
     ) {
         val r = size.minDimension / 2f
         drawCircle(color = ring.copy(alpha = 0.28f), radius = r, style = Stroke(width = 4f))
@@ -1175,19 +1377,20 @@ private fun MinimalCleanVisualizer(song: Song, isPlaying: Boolean) {
 @Composable
 private fun ImmersiveArtworkVisualizer(song: Song, isPlaying: Boolean) {
     val tokens = LocalPersonalThemeTokens.current
+    val radialBrush = remember(tokens.primary, tokens.surface) {
+        Brush.radialGradient(
+            listOf(
+                tokens.primary.copy(alpha = 0.28f),
+                tokens.surface
+            )
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(296.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.radialGradient(
-                    listOf(
-                        tokens.primary.copy(alpha = 0.28f),
-                        tokens.surface
-                    )
-                )
-            ),
+            .background(radialBrush),
         contentAlignment = Alignment.Center
     ) {
         ArtworkImage(

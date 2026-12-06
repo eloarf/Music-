@@ -149,7 +149,7 @@ class ExampleRobolectricTest {
         // Delete song -> listening session history remains intact via SET_NULL + snapshots!
         musicRepo.deleteSongFromLibrary(songId)
         val report = WrappedReportGenerator(db.listeningDao(), songDao, db.tagDao(), genreDao)
-            .generate(WrappedPeriod.ALL_TIME)
+            .generate(WrappedPeriod.AllTime)
         assertTrue(report.hasData)
         assertEquals(1, report.qualifiedPlays)
         assertEquals("Midnight Drive", report.topSongs.first().name)
@@ -428,9 +428,9 @@ class ExampleRobolectricTest {
         helper.writableDatabase.close()
         helper.close()
 
-        // Open with Room v3 using MIGRATION_1_2 + MIGRATION_2_3
+        // Open with Room using all registered migrations (v1 -> latest)
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 
@@ -563,7 +563,7 @@ class ExampleRobolectricTest {
         helper.close()
 
         val dbV3 = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 

@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
@@ -42,6 +43,7 @@ object HomeSections {
     }
 }
 
+@Immutable
 data class Song(
     val id: Long,
     val audioUri: String,
@@ -99,6 +101,7 @@ fun SongEntity.toDomain(
     genres = genres
 )
 
+@Immutable
 data class PlaylistModel(
     val entity: PlaylistEntity,
     val songCount: Int,
@@ -133,6 +136,7 @@ enum class LibrarySortOption(val label: String) {
     DURATION("Duration")
 }
 
+@Immutable
 @Serializable
 data class UserSettings(
     val activeThemeId: String = "minimal_obsidian",
@@ -148,10 +152,21 @@ data class UserSettings(
     val trackListeningHistory: Boolean = true,
     val safFolderUris: Set<String> = emptySet(),
     val nowPlayingStyleOverride: NowPlayingStyle? = null,
+    val nowPlayingArtworkBackground: Boolean = false,
     val homeSectionsOrder: List<String> = HomeSections.DEFAULT_ORDER,
     val hiddenHomeSections: Set<String> = emptySet()
 )
 
+@Immutable
+@Serializable
+data class PlaybackResumeSnapshot(
+    val songIds: List<Long> = emptyList(),
+    val currentIndex: Int = 0,
+    val positionMs: Long = 0L,
+    val source: String = "LIBRARY"
+)
+
+@Immutable
 data class GenreAnalyticsStat(
     val name: String,
     val colorHex: Long,
@@ -163,6 +178,7 @@ data class GenreAnalyticsStat(
     val isUnclassified: Boolean = false
 )
 
+@Immutable
 data class GenreTrendPoint(
     val bucketKey: String,
     val label: String,
@@ -170,6 +186,7 @@ data class GenreTrendPoint(
     val percentage: Double
 )
 
+@Immutable
 data class GenreTrendSeries(
     val genreName: String,
     val colorHex: Long,
@@ -177,6 +194,7 @@ data class GenreTrendSeries(
     val points: List<GenreTrendPoint>
 )
 
+@Immutable
 data class GenrePeriodDistribution(
     val periodKey: String,
     val periodLabel: String,
@@ -184,6 +202,7 @@ data class GenrePeriodDistribution(
     val breakdown: List<GenreAnalyticsStat>
 )
 
+@Immutable
 data class ListeningStatsSummary(
     val totalListenedMs: Long = 0L,
     val qualifiedPlays: Int = 0,
@@ -203,9 +222,12 @@ data class ListeningStatsSummary(
     val monthlyGenreDistributions: List<GenrePeriodDistribution> = emptyList(),
     val yearlyGenreDistributions: List<GenrePeriodDistribution> = emptyList(),
     val dailyBars: List<DailyStatPoint> = emptyList(),
+    val hourlyMinutes: List<Long> = List(24) { 0L },
+    val weekdayMinutes: List<Long> = List(7) { 0L },
     val recentSessions: List<ListeningSessionEntity> = emptyList()
 )
 
+@Immutable
 data class TopEntityStat(
     val name: String,
     val subtitle: String = "",
@@ -215,6 +237,7 @@ data class TopEntityStat(
     val songId: Long? = null
 )
 
+@Immutable
 data class DailyStatPoint(
     val dateKey: String,
     val label: String,

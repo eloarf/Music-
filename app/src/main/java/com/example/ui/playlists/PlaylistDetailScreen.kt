@@ -226,7 +226,11 @@ fun PlaylistDetailScreen(
             } else {
                 val isManualCustomOrder = pl?.playlistType == PlaylistEntity.TYPE_MANUAL &&
                     pl.sortPreference == PlaylistEntity.SORT_CUSTOM
-                itemsIndexed(songs, key = { _, s -> s.id }) { index, song ->
+                itemsIndexed(
+                    items = songs,
+                    key = { _, s -> s.id },
+                    contentType = { _, _ -> "song_row" }
+                ) { index, song ->
                     Column {
                         SongRowItem(
                             song = song,

@@ -253,6 +253,7 @@ class BackupManager(
                     database.journalDao().deleteEntryById(it.id)
                 }
                 database.listeningDao().clearAllSessions()
+                database.listeningDao().clearActiveCheckpoint()
                 database.listeningDao().clearAllDailySummaries()
                 allSongs.forEach { song ->
                     if (song.rating != 0 || song.isFavorite) {
@@ -396,11 +397,22 @@ class BackupManager(
                 val key = "${session.sessionStart}_${session.songTitleSnapshot}"
                 if (mode == RestoreMode.REPLACE || key !in existingSessions) {
                     val mappedSongId = session.songId?.let { oldIdToNewSongId[it] }
-                    database.listeningDao().insertSession(
-                        session.copy(id = 0L, songId = mappedSongId)
+                    val normalizedReason = session.endReason.ifBlank { ListeningSessionEntity.REASON_UNKNOWN }
+                    val normalizedOffset = com.example.analytics.AnalyticsTimeUtils.effectiveUtcOffsetMinutes(session)
+                    val normalizedDayKey = com.example.analytics.AnalyticsTimeUtils.resolvedLocalDayKey(session)
+                    val insertedId = database.listeningDao().insertSessionIfAbsent(
+                        session.copy(
+                            id = 0L,
+                            songId = mappedSongId,
+                            endReason = normalizedReason,
+                            localDayKey = normalizedDayKey,
+                            utcOffsetMinutes = normalizedOffset
+                        )
                     )
-                    existingSessions.add(key)
-                    sessionsRestored++
+                    if (insertedId != -1L) {
+                        existingSessions.add(key)
+                        sessionsRestored++
+                    }
                 }
             }
             backup.dailySummaries.forEach { summary ->

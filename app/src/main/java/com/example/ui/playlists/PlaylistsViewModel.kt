@@ -1,5 +1,6 @@
 package com.example.ui.playlists
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
@@ -9,13 +10,16 @@ import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.playlists.SmartPlaylistRuleSet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@Immutable
 data class PlaylistsUiState(
     val playlists: List<PlaylistModel> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
@@ -30,7 +34,7 @@ class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
         container.genreRepository.allGenres
     ) { playlists, tags, genres ->
         PlaylistsUiState(playlists = playlists, allTags = tags, allGenres = genres)
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = PlaylistsUiState()

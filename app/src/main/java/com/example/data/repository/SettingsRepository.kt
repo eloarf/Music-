@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.HomeSections
+import com.example.data.model.PlaybackResumeSnapshot
 import com.example.data.model.RepeatModePref
 import com.example.data.model.UserSettings
 import com.example.themes.AppThemeConfig
@@ -44,8 +45,10 @@ class SettingsRepository(private val context: Context) {
         val TRACK_HISTORY = booleanPreferencesKey("track_history")
         val SAF_FOLDER_URIS = stringSetPreferencesKey("saf_folder_uris")
         val NOW_PLAYING_STYLE_OVERRIDE = stringPreferencesKey("now_playing_style_override")
+        val NOW_PLAYING_ARTWORK_BACKGROUND = booleanPreferencesKey("now_playing_artwork_background")
         val HOME_SECTIONS_ORDER = stringPreferencesKey("home_sections_order")
         val HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
+        val PLAYBACK_RESUME_SNAPSHOT_JSON = stringPreferencesKey("playback_resume_snapshot_json")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -76,6 +79,7 @@ class SettingsRepository(private val context: Context) {
             trackListeningHistory = prefs[Keys.TRACK_HISTORY] ?: true,
             safFolderUris = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet(),
             nowPlayingStyleOverride = overrideStyle,
+            nowPlayingArtworkBackground = prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] ?: false,
             homeSectionsOrder = parsedOrder,
             hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet()
         )
@@ -165,8 +169,31 @@ class SettingsRepository(private val context: Context) {
             } else {
                 prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE] = next.nowPlayingStyleOverride.name
             }
+            prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] = next.nowPlayingArtworkBackground
             prefs[Keys.HOME_SECTIONS_ORDER] = next.homeSectionsOrder.joinToString(",")
             prefs[Keys.HIDDEN_HOME_SECTIONS] = next.hiddenHomeSections
+        }
+    }
+
+    suspend fun savePlaybackResumeSnapshot(snapshot: PlaybackResumeSnapshot) {
+        if (snapshot.songIds.isEmpty()) {
+            clearPlaybackResumeSnapshot()
+            return
+        }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON] = json.encodeToString(snapshot)
+        }
+    }
+
+    suspend fun getPlaybackResumeSnapshotOnce(): PlaybackResumeSnapshot? {
+        val raw = context.dataStore.data.first()[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON].orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching { json.decodeFromString<PlaybackResumeSnapshot>(raw) }.getOrNull()
+    }
+
+    suspend fun clearPlaybackResumeSnapshot() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.PLAYBACK_RESUME_SNAPSHOT_JSON)
         }
     }
 }

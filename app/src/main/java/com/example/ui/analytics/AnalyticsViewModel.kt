@@ -35,14 +35,33 @@ class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
             initialValue = ListeningStatsSummary()
         )
 
-    private val _wrappedPeriod = MutableStateFlow(WrappedPeriod.ALL_TIME)
+    val availableYears: StateFlow<List<Int>> = container.analyticsRepository
+        .observeAvailableSessionYears()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    private val _wrappedPeriod = MutableStateFlow<WrappedPeriod>(WrappedPeriod.AllTime)
     val wrappedPeriod: StateFlow<WrappedPeriod> = _wrappedPeriod.asStateFlow()
 
     private val _wrappedReport = MutableStateFlow<WrappedReport?>(null)
     val wrappedReport: StateFlow<WrappedReport?> = _wrappedReport.asStateFlow()
 
+    private var hasUserSelectedPeriod = false
+
     init {
-        refreshWrappedReport(WrappedPeriod.ALL_TIME)
+        viewModelScope.launch {
+            val years = container.analyticsRepository.getAvailableSessionYearsOnce()
+            val initial = if (years.isNotEmpty() && !hasUserSelectedPeriod) {
+                WrappedPeriod.Year(years.first())
+            } else {
+                WrappedPeriod.AllTime
+            }
+            _wrappedPeriod.value = initial
+            _wrappedReport.value = container.wrappedReportGenerator.generate(initial)
+        }
     }
 
     fun selectWindow(window: StatsWindow) {
@@ -50,6 +69,7 @@ class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun refreshWrappedReport(period: WrappedPeriod) {
+        hasUserSelectedPeriod = true
         _wrappedPeriod.value = period
         viewModelScope.launch {
             _wrappedReport.value = container.wrappedReportGenerator.generate(period)

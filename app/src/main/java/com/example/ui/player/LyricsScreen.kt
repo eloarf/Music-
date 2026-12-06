@@ -1,5 +1,6 @@
 package com.example.ui.player
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -74,10 +75,12 @@ import com.example.core.FormatUtils
 import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.lyrics.LyricLine
 import com.example.data.lyrics.LyricsParser
+import com.example.playback.PlaybackProgress
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
+import kotlinx.coroutines.flow.StateFlow
 
 private enum class LyricsEditorTab(val label: String) {
     TEXT("Edit Text"),
@@ -90,6 +93,7 @@ fun LyricsScreen(
     songId: Long,
     viewModel: LyricsViewModel,
     playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit
@@ -104,6 +108,9 @@ fun LyricsScreen(
     val resolved = state.resolved
 
     var isEditMode by remember { mutableStateOf(false) }
+    BackHandler(enabled = isEditMode) {
+        isEditMode = false
+    }
     var editorTab by remember { mutableStateOf(LyricsEditorTab.TEXT) }
     var editorText by remember(song?.id) { mutableStateOf("") }
     var syncLines by remember(song?.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
@@ -146,7 +153,6 @@ fun LyricsScreen(
         isEditMode = true
     }
 
-    val listState = rememberLazyListState()
     val effectiveLines = if (isEditMode && editorTab == LyricsEditorTab.PREVIEW) {
         syncLines
     } else {
@@ -159,26 +165,6 @@ fun LyricsScreen(
     }
     val offsetMs = resolved?.offsetMs ?: 0L
     val isTrackingCurrentPlayback = song != null && playbackState.currentSong?.id == song.id
-    val activePositionMs = if (isTrackingCurrentPlayback) playbackState.positionMs else -1L
-    val activeLineIndex = remember(effectiveLines, activePositionMs, offsetMs, effectiveSynced) {
-        if (effectiveSynced && activePositionMs >= 0L) {
-            LyricsParser.findActiveLineIndex(effectiveLines, activePositionMs, offsetMs)
-        } else {
-            -1
-        }
-    }
-
-    // Smooth auto-scroll when active line changes
-    LaunchedEffect(activeLineIndex, isEditMode, editorTab) {
-        if ((!isEditMode || editorTab == LyricsEditorTab.PREVIEW) &&
-            effectiveSynced &&
-            activeLineIndex >= 0 &&
-            activeLineIndex < effectiveLines.size
-        ) {
-            val target = (activeLineIndex - 2).coerceAtLeast(0)
-            runCatching { listState.animateScrollToItem(target) }
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -368,113 +354,17 @@ fun LyricsScreen(
                     }
                 }
             } else if (effectiveSynced) {
-                // Synchronized Lyrics View
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(
-                        horizontal = tokens.screenPadding,
-                        vertical = 24.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    itemsIndexed(effectiveLines) { index, line ->
-                        val isActive = index == activeLineIndex
-                        val lineColor by animateColorAsState(
-                            targetValue = when {
-                                isActive -> tokens.primary
-                                activeLineIndex >= 0 && index < activeLineIndex -> tokens.mutedText.copy(alpha = 0.72f)
-                                else -> tokens.onBackground.copy(alpha = 0.85f)
-                            },
-                            animationSpec = tween(260),
-                            label = "lyric_line_color"
-                        )
-                        val containerBg by animateColorAsState(
-                            targetValue = if (isActive) tokens.primary.copy(alpha = 0.14f) else tokens.background,
-                            animationSpec = tween(260),
-                            label = "lyric_line_bg"
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(tokens.cardShape)
-                                .background(containerBg)
-                                .clickable(enabled = line.timeMs != null && isTrackingCurrentPlayback) {
-                                    line.timeMs?.let { t ->
-                                        onSeekTo((t + offsetMs).coerceAtLeast(0L))
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            line.timeMs?.let { t ->
-                                Text(
-                                    text = FormatUtils.formatDuration((t + offsetMs).coerceAtLeast(0L)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isActive) tokens.primary else tokens.mutedText,
-                                    modifier = Modifier.width(48.dp)
-                                )
-                            }
-                            Text(
-                                text = line.text.ifBlank { "♪" },
-                                style = if (isActive) {
-                                    MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                } else {
-                                    MaterialTheme.typography.bodyLarge
-                                },
-                                color = lineColor,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Bottom Timing Offset & Mini Playback Bar
-                Surface(
-                    color = tokens.surface,
-                    tonalElevation = 2.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = tokens.screenPadding, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            TextButton(onClick = { viewModel.adjustOffset(song.id, offsetMs - 100L) }) {
-                                Text("-0.1s")
-                            }
-                            Text(
-                                text = "Sync ${if (offsetMs >= 0) "+" else ""}${offsetMs}ms",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.mutedText
-                            )
-                            TextButton(onClick = { viewModel.adjustOffset(song.id, offsetMs + 100L) }) {
-                                Text("+0.1s")
-                            }
-                        }
-                        if (isTrackingCurrentPlayback) {
-                            FilledIconButton(
-                                onClick = onTogglePlayPause,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = tokens.primary,
-                                    contentColor = tokens.onPrimary
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play"
-                                )
-                            }
-                        }
-                    }
-                }
+                SyncedLyricsReaderSection(
+                    lines = effectiveLines,
+                    offsetMs = offsetMs,
+                    isTrackingCurrentPlayback = isTrackingCurrentPlayback,
+                    isPlaying = playbackState.isPlaying,
+                    progressFlow = progressFlow,
+                    onSeekTo = onSeekTo,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onAdjustOffset = { newOffset -> viewModel.adjustOffset(song.id, newOffset) },
+                    modifier = Modifier.weight(1f)
+                )
             } else {
                 // Plain / Unsynchronized Lyrics View (clean editorial layout, NO fake sync)
                 Column(
@@ -575,101 +465,38 @@ fun LyricsScreen(
                             .padding(horizontal = tokens.screenPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Mini Playback & Global Shift Controls
-                        ThemedCard(containerColor = tokens.surfaceVariant) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = if (isTrackingCurrentPlayback) {
-                                            "Player: ${FormatUtils.formatDuration(playbackState.positionMs)}"
-                                        } else {
-                                            "Start playing this track to stamp live timestamps"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Text(
-                                        text = "Line ${(syncCursorIndex + 1).coerceAtMost(syncLines.size)} of ${syncLines.size}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = tokens.mutedText
-                                    )
+                        // Mini Playback & Global Shift Controls (isolated progress collection)
+                        LyricsSyncControlsCard(
+                            isTrackingCurrentPlayback = isTrackingCurrentPlayback,
+                            isPlaying = playbackState.isPlaying,
+                            progressFlow = progressFlow,
+                            syncCursorIndex = syncCursorIndex,
+                            lineCount = syncLines.size,
+                            onSeekTo = onSeekTo,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onStampCurrentLine = { stampMs ->
+                                val idx = syncCursorIndex.coerceIn(0, (syncLines.size - 1).coerceAtLeast(0))
+                                syncLines = syncLines.mapIndexed { i, line ->
+                                    if (i == idx) line.copy(timeMs = stampMs) else line
                                 }
-                                if (isTrackingCurrentPlayback) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { onSeekTo((playbackState.positionMs - 5_000L).coerceAtLeast(0L)) }) {
-                                            Icon(Icons.Default.FastRewind, contentDescription = "Back 5s")
-                                        }
-                                        FilledIconButton(
-                                            onClick = onTogglePlayPause,
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = tokens.primary,
-                                                contentColor = tokens.onPrimary
-                                            )
-                                        ) {
-                                            Icon(
-                                                if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                contentDescription = "Play or pause"
-                                            )
-                                        }
-                                        IconButton(onClick = { onSeekTo(playbackState.positionMs + 5_000L) }) {
-                                            Icon(Icons.Default.FastForward, contentDescription = "Forward 5s")
-                                        }
-                                    }
+                                if (idx + 1 < syncLines.size) {
+                                    syncCursorIndex = idx + 1
                                 }
+                            },
+                            onShiftAll = { deltaMs ->
+                                syncLines = LyricsParser.shiftAllTimestamps(syncLines, deltaMs)
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val stampMs = if (isTrackingCurrentPlayback) playbackState.positionMs else 0L
-                                        val idx = syncCursorIndex.coerceIn(0, (syncLines.size - 1).coerceAtLeast(0))
-                                        syncLines = syncLines.mapIndexed { i, line ->
-                                            if (i == idx) line.copy(timeMs = stampMs) else line
-                                        }
-                                        if (idx + 1 < syncLines.size) {
-                                            syncCursorIndex = idx + 1
-                                        }
-                                    },
-                                    enabled = syncLines.isNotEmpty(),
-                                    shape = tokens.pillShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("lyrics_stamp_line_btn")
-                                ) {
-                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Stamp Current Line")
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { syncLines = LyricsParser.shiftAllTimestamps(syncLines, -250L) },
-                                    shape = tokens.pillShape,
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Shift All -0.25s") }
-                                OutlinedButton(
-                                    onClick = { syncLines = LyricsParser.shiftAllTimestamps(syncLines, 250L) },
-                                    shape = tokens.pillShape,
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Shift All +0.25s") }
-                            }
-                        }
+                        )
 
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            itemsIndexed(syncLines) { idx, line ->
+                            itemsIndexed(
+                                items = syncLines,
+                                key = { idx, line -> "${idx}_${line.text.hashCode()}" },
+                                contentType = { _, _ -> "sync_edit_line" }
+                            ) { idx, line ->
                                 val isCursor = idx == syncCursorIndex
                                 Row(
                                     modifier = Modifier
@@ -723,41 +550,16 @@ fun LyricsScreen(
                 }
 
                 LyricsEditorTab.PREVIEW -> {
-                    LazyColumn(
-                        state = listState,
+                    LyricsSyncPreviewSection(
+                        lines = syncLines,
+                        offsetMs = offsetMs,
+                        isTrackingCurrentPlayback = isTrackingCurrentPlayback,
+                        progressFlow = progressFlow,
+                        onSeekTo = onSeekTo,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(tokens.screenPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        itemsIndexed(syncLines) { index, line ->
-                            val isActive = index == activeLineIndex
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(tokens.cardShape)
-                                    .background(if (isActive) tokens.primary.copy(alpha = 0.16f) else tokens.surface)
-                                    .clickable(enabled = line.timeMs != null && isTrackingCurrentPlayback) {
-                                        line.timeMs?.let { onSeekTo(it) }
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = line.timeMs?.let { FormatUtils.formatDuration(it) } ?: "PLAIN",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isActive) tokens.primary else tokens.mutedText,
-                                    modifier = Modifier.width(50.dp)
-                                )
-                                Text(
-                                    text = line.text.ifBlank { "♪" },
-                                    style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                    color = if (isActive) tokens.primary else tokens.onBackground
-                                )
-                            }
-                        }
-                    }
+                            .fillMaxWidth()
+                    )
                 }
             }
 
@@ -808,6 +610,317 @@ fun LyricsScreen(
                         Text("Save Lyrics")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncedLyricsReaderSection(
+    lines: List<LyricLine>,
+    offsetMs: Long,
+    isTrackingCurrentPlayback: Boolean,
+    isPlaying: Boolean,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onSeekTo: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val listState = rememberLazyListState()
+    val prog by progressFlow.collectAsStateWithLifecycle()
+    val activePositionMs = if (isTrackingCurrentPlayback) prog.positionMs else -1L
+    val activeLineIndex = remember(lines, activePositionMs, offsetMs) {
+        if (activePositionMs >= 0L) {
+            LyricsParser.findActiveLineIndex(lines, activePositionMs, offsetMs)
+        } else {
+            -1
+        }
+    }
+
+    LaunchedEffect(activeLineIndex) {
+        if (activeLineIndex >= 0 && activeLineIndex < lines.size) {
+            val target = (activeLineIndex - 2).coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem(target) }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(
+                horizontal = tokens.screenPadding,
+                vertical = 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(
+                items = lines,
+                key = { index, line -> "${index}_${line.timeMs ?: -1L}" },
+                contentType = { _, _ -> "synced_lyric_line" }
+            ) { index, line ->
+                val isActive = index == activeLineIndex
+                val lineColor by animateColorAsState(
+                    targetValue = when {
+                        isActive -> tokens.primary
+                        activeLineIndex >= 0 && index < activeLineIndex -> tokens.mutedText.copy(alpha = 0.72f)
+                        else -> tokens.onBackground.copy(alpha = 0.85f)
+                    },
+                    animationSpec = tween(220),
+                    label = "lyric_line_color"
+                )
+                val containerBg by animateColorAsState(
+                    targetValue = if (isActive) tokens.primary.copy(alpha = 0.14f) else tokens.background,
+                    animationSpec = tween(220),
+                    label = "lyric_line_bg"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(tokens.cardShape)
+                        .background(containerBg)
+                        .clickable(enabled = line.timeMs != null && isTrackingCurrentPlayback) {
+                            line.timeMs?.let { t ->
+                                onSeekTo((t + offsetMs).coerceAtLeast(0L))
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    line.timeMs?.let { t ->
+                        Text(
+                            text = FormatUtils.formatDuration((t + offsetMs).coerceAtLeast(0L)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isActive) tokens.primary else tokens.mutedText,
+                            modifier = Modifier.width(48.dp)
+                        )
+                    }
+                    Text(
+                        text = line.text.ifBlank { "♪" },
+                        style = if (isActive) {
+                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        color = lineColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = tokens.surface,
+            tonalElevation = 2.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = tokens.screenPadding, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TextButton(onClick = { onAdjustOffset(offsetMs - 100L) }) {
+                        Text("-0.1s")
+                    }
+                    Text(
+                        text = "Sync ${if (offsetMs >= 0) "+" else ""}${offsetMs}ms",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.mutedText
+                    )
+                    TextButton(onClick = { onAdjustOffset(offsetMs + 100L) }) {
+                        Text("+0.1s")
+                    }
+                }
+                if (isTrackingCurrentPlayback) {
+                    FilledIconButton(
+                        onClick = onTogglePlayPause,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsSyncControlsCard(
+    isTrackingCurrentPlayback: Boolean,
+    isPlaying: Boolean,
+    progressFlow: StateFlow<PlaybackProgress>,
+    syncCursorIndex: Int,
+    lineCount: Int,
+    onSeekTo: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onStampCurrentLine: (Long) -> Unit,
+    onShiftAll: (Long) -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val prog by progressFlow.collectAsStateWithLifecycle()
+
+    ThemedCard(containerColor = tokens.surfaceVariant) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = if (isTrackingCurrentPlayback) {
+                        "Player: ${FormatUtils.formatDuration(prog.positionMs)}"
+                    } else {
+                        "Start playing this track to stamp live timestamps"
+                    },
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    text = "Line ${(syncCursorIndex + 1).coerceAtMost(lineCount)} of $lineCount",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+            }
+            if (isTrackingCurrentPlayback) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onSeekTo((prog.positionMs - 5_000L).coerceAtLeast(0L)) }) {
+                        Icon(Icons.Default.FastRewind, contentDescription = "Back 5s")
+                    }
+                    FilledIconButton(
+                        onClick = onTogglePlayPause,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play or pause"
+                        )
+                    }
+                    IconButton(onClick = { onSeekTo(prog.positionMs + 5_000L) }) {
+                        Icon(Icons.Default.FastForward, contentDescription = "Forward 5s")
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    val stampMs = if (isTrackingCurrentPlayback) prog.positionMs else 0L
+                    onStampCurrentLine(stampMs)
+                },
+                enabled = lineCount > 0,
+                shape = tokens.pillShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("lyrics_stamp_line_btn")
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Stamp Current Line")
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onShiftAll(-250L) },
+                shape = tokens.pillShape,
+                modifier = Modifier.weight(1f)
+            ) { Text("Shift All -0.25s") }
+            OutlinedButton(
+                onClick = { onShiftAll(250L) },
+                shape = tokens.pillShape,
+                modifier = Modifier.weight(1f)
+            ) { Text("Shift All +0.25s") }
+        }
+    }
+}
+
+@Composable
+private fun LyricsSyncPreviewSection(
+    lines: List<LyricLine>,
+    offsetMs: Long,
+    isTrackingCurrentPlayback: Boolean,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val listState = rememberLazyListState()
+    val prog by progressFlow.collectAsStateWithLifecycle()
+    val hasSynced = lines.any { it.timeMs != null }
+    val activePositionMs = if (isTrackingCurrentPlayback) prog.positionMs else -1L
+    val activeLineIndex = remember(lines, activePositionMs, offsetMs, hasSynced) {
+        if (hasSynced && activePositionMs >= 0L) {
+            LyricsParser.findActiveLineIndex(lines, activePositionMs, offsetMs)
+        } else {
+            -1
+        }
+    }
+
+    LaunchedEffect(activeLineIndex) {
+        if (hasSynced && activeLineIndex >= 0 && activeLineIndex < lines.size) {
+            val target = (activeLineIndex - 2).coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem(target) }
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+        contentPadding = PaddingValues(tokens.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        itemsIndexed(
+            items = lines,
+            key = { index, line -> "prev_${index}_${line.timeMs ?: -1L}" },
+            contentType = { _, _ -> "preview_lyric_line" }
+        ) { index, line ->
+            val isActive = index == activeLineIndex
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(tokens.cardShape)
+                    .background(if (isActive) tokens.primary.copy(alpha = 0.16f) else tokens.surface)
+                    .clickable(enabled = line.timeMs != null && isTrackingCurrentPlayback) {
+                        line.timeMs?.let { onSeekTo(it) }
+                    }
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = line.timeMs?.let { FormatUtils.formatDuration(it) } ?: "PLAIN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isActive) tokens.primary else tokens.mutedText,
+                    modifier = Modifier.width(50.dp)
+                )
+                Text(
+                    text = line.text.ifBlank { "♪" },
+                    style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                    color = if (isActive) tokens.primary else tokens.onBackground
+                )
             }
         }
     }

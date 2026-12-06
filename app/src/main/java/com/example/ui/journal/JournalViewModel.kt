@@ -1,16 +1,23 @@
 package com.example.ui.journal
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
 import com.example.core.FormatUtils
 import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.model.Song
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -19,6 +26,7 @@ enum class JournalViewMode(val label: String) {
     CALENDAR("Calendar")
 }
 
+@Immutable
 data class JournalUiState(
     val entries: List<JournalEntryEntity> = emptyList(),
     val allEntriesCount: Int = 0,
@@ -42,6 +50,13 @@ data class JournalUiState(
 class JournalViewModel(private val container: AppContainer) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    val searchQueryText: StateFlow<String> = searchQuery.asStateFlow()
+
+    @OptIn(FlowPreview::class)
+    private val debouncedQuery = searchQuery
+        .debounce { if (it.isBlank()) 0L else 100L }
+        .distinctUntilChanged()
+
     private val selectedMood = MutableStateFlow<String?>(null)
     private val selectedTag = MutableStateFlow<String?>(null)
     private val selectedArtist = MutableStateFlow<String?>(null)
@@ -54,7 +69,7 @@ class JournalViewModel(private val container: AppContainer) : ViewModel() {
     val uiState: StateFlow<JournalUiState> = combine(
         container.journalRepository.allEntries,
         container.musicRepository.observeAllSongs(),
-        searchQuery,
+        debouncedQuery,
         selectedMood,
         selectedTag,
         selectedArtist,
@@ -130,7 +145,7 @@ class JournalViewModel(private val container: AppContainer) : ViewModel() {
             viewMode = mode,
             statusMessage = banner
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = JournalUiState()

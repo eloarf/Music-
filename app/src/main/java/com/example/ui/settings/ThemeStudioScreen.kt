@@ -489,6 +489,28 @@ fun ThemeStudioScreen(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Artwork Backdrop in Now Playing", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Blurred album art & color-matched scrim behind player",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedText
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.nowPlayingArtworkBackground,
+                            onCheckedChange = { enabled ->
+                                viewModel.updateSettings { it.copy(nowPlayingArtworkBackground = enabled) }
+                            },
+                            modifier = Modifier.testTag("theme_studio_artwork_bg_switch")
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text("Album Artwork Presentation", style = MaterialTheme.typography.titleSmall)

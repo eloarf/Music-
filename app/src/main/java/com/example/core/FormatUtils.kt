@@ -64,12 +64,6 @@ object FormatUtils {
     }
 
     fun shortDayLabel(dateKey: String): String {
-        return try {
-            val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val date = parser.parse(dateKey) ?: return dateKey.takeLast(2)
-            SimpleDateFormat("EEE", Locale.US).format(date)
-        } catch (_: Exception) {
-            dateKey.takeLast(2)
-        }
+        return com.example.analytics.AnalyticsTimeUtils.shortDayLabel(dateKey)
     }
 }

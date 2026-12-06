@@ -1,26 +1,33 @@
 package com.example.ui.home
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.analytics.DiscoveryEngine
 import com.example.core.AppContainer
+import com.example.core.FormatUtils
+import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.HomeSections
-import com.example.data.model.ListeningStatsSummary
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.data.model.UserSettings
+import com.example.data.repository.AnalyticsRepository
 import com.example.data.scanner.ScanSummary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@Immutable
 data class HomeUiState(
     val recentSongs: List<Song> = emptyList(),
     val continueListeningSong: Song? = null,
@@ -50,9 +57,10 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         container.musicRepository.observeAvailableSongs(),
         container.playlistRepository.observePlaylistsWithCounts(),
         container.tagRepository.allTags,
-        container.analyticsRepository.observeStats(daysWindow = 1),
-        container.analyticsRepository.observeStats(daysWindow = null),
-        container.database.listeningDao().observeAllSessions(),
+        container.database.listeningDao().observeRecentSessions(100),
+        container.database.listeningDao().observeSongListeningAggregates(),
+        container.database.listeningDao().observeSessionsSince(FormatUtils.startOfDaysAgoMillis(7)),
+        container.database.listeningDao().observeAllDailySummaries(),
         container.journalRepository.allEntries,
         container.settingsRepository.userSettings,
         isScanning,
@@ -64,18 +72,22 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         val playlists = values[1] as List<PlaylistModel>
         @Suppress("UNCHECKED_CAST")
         val tags = values[2] as List<TagEntity>
-        val todayStats = values[3] as ListeningStatsSummary
-        val allStats = values[4] as ListeningStatsSummary
         @Suppress("UNCHECKED_CAST")
-        val allSessions = values[5] as List<ListeningSessionEntity>
+        val recentSessions = values[3] as List<ListeningSessionEntity>
         @Suppress("UNCHECKED_CAST")
-        val journalEntries = values[6] as List<JournalEntryEntity>
-        val settings = values[7] as UserSettings
-        val scanning = values[8] as Boolean
-        val msg = values[9] as String?
+        val aggregates = values[4] as List<com.example.data.database.dao.SongListeningAggregate>
+        @Suppress("UNCHECKED_CAST")
+        val weekSessions = values[5] as List<ListeningSessionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val dailySummaries = values[6] as List<DailyListeningSummaryEntity>
+        @Suppress("UNCHECKED_CAST")
+        val journalEntries = values[7] as List<JournalEntryEntity>
+        val settings = values[8] as UserSettings
+        val scanning = values[9] as Boolean
+        val msg = values[10] as String?
 
         val songsById = available.associateBy { it.id }
-        val recentPlayed = allSessions
+        val recentPlayed = recentSessions
             .mapNotNull { s -> s.songId?.let { songsById[it] } }
             .distinctBy { it.id }
             .take(10)
@@ -84,9 +96,20 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             .filter { it.isFavorite || it.rating >= 4 }
             .sortedWith(compareByDescending<Song> { it.isFavorite }.thenByDescending { it.rating })
             .take(12)
-        val discovery = DiscoveryEngine.buildDiscoverySnapshot(
+        val discovery = DiscoveryEngine.buildDiscoverySnapshotFromAggregates(
             songs = available,
-            sessions = allSessions
+            aggregates = aggregates,
+            recentWeekSessions = weekSessions
+        )
+
+        val todayKey = FormatUtils.todayDateKey()
+        val todayCutoff = FormatUtils.startOfDaysAgoMillis(0)
+        val todayListenedMs = dailySummaries.firstOrNull { it.date == todayKey }?.totalListenedMs
+            ?: weekSessions.asSequence()
+                .filter { it.sessionStart >= todayCutoff }
+                .sumOf { it.actualListenedMs }
+        val streakDays = AnalyticsRepository.calculateStreak(
+            dailySummaries.mapTo(HashSet(dailySummaries.size)) { it.date }
         )
 
         HomeUiState(
@@ -100,15 +123,15 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             allAvailableSongs = available,
             smartPlaylists = playlists.filter { it.isSmart }.take(6),
             tags = tags,
-            recentSessions = allStats.recentSessions.take(6),
-            todayListenedMs = todayStats.totalListenedMs,
-            streakDays = allStats.currentStreakDays,
+            recentSessions = recentSessions.take(6),
+            todayListenedMs = todayListenedMs,
+            streakDays = streakDays,
             sectionOrder = settings.homeSectionsOrder,
             hiddenSections = settings.hiddenHomeSections,
             isScanning = scanning,
             scanMessage = msg
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = HomeUiState()
@@ -173,15 +196,24 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     fun playAllShuffled() {
         val songs = uiState.value.allAvailableSongs
         if (songs.isEmpty()) return
-        container.playbackController.playSongs(songs.shuffled(), 0, "HOME_SHUFFLE")
+        viewModelScope.launch {
+            val shuffled = withContext(Dispatchers.Default) { songs.shuffled() }
+            container.playbackController.playSongs(shuffled, 0, "HOME_SHUFFLE")
+        }
     }
 
     fun playTagMix(tagName: String) {
-        val matched = uiState.value.allAvailableSongs.filter { song ->
-            song.tags.any { it.name.equals(tagName, ignoreCase = true) }
-        }
-        if (matched.isNotEmpty()) {
-            container.playbackController.playSongs(matched, 0, "TAG:#$tagName")
+        val songs = uiState.value.allAvailableSongs
+        if (songs.isEmpty()) return
+        viewModelScope.launch {
+            val matched = withContext(Dispatchers.Default) {
+                songs.filter { song ->
+                    song.tags.any { it.name.equals(tagName, ignoreCase = true) }
+                }
+            }
+            if (matched.isNotEmpty()) {
+                container.playbackController.playSongs(matched, 0, "TAG:#$tagName")
+            }
         }
     }
 

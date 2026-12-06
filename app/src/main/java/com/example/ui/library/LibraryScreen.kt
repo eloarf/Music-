@@ -1,5 +1,6 @@
 package com.example.ui.library
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -97,6 +100,7 @@ fun LibraryScreen(
     onOpenDuplicates: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchQueryText by viewModel.searchQueryText.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -108,10 +112,15 @@ fun LibraryScreen(
     var detailsSong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
+    BackHandler(enabled = state.isSelectionMode) {
+        viewModel.clearSelection()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.background)
+            .statusBarsPadding()
     ) {
         Column(
             modifier = Modifier
@@ -278,12 +287,12 @@ fun LibraryScreen(
             }
 
             OutlinedTextField(
-                value = state.searchQuery,
+                value = searchQueryText,
                 onValueChange = viewModel::setSearchQuery,
                 placeholder = { Text("Search songs, artists, albums, genres, #tags") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
+                    if (searchQueryText.isNotEmpty()) {
                         IconButton(onClick = { viewModel.setSearchQuery("") }) {
                             Icon(Icons.Default.Close, contentDescription = "Clear search")
                         }
@@ -385,7 +394,7 @@ fun LibraryScreen(
                 }
             }
 
-            if (state.songs.isEmpty() && (!hasAudioPermission || (state.searchQuery.isBlank() && state.selectedGenreFilter == null && state.selectedTagFilter == null))) {
+            if (state.songs.isEmpty() && (!hasAudioPermission || (searchQueryText.isBlank() && state.selectedGenreFilter == null && state.selectedTagFilter == null))) {
                 item {
                     PermissionAndImportCard(
                         hasAudioPermission = hasAudioPermission,
@@ -403,12 +412,12 @@ fun LibraryScreen(
                     if (state.songs.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = if (state.searchQuery.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
+                                title = if (searchQueryText.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
                                     "No matching tracks"
                                 } else {
                                     "No audio files yet"
                                 },
-                                subtitle = if (state.searchQuery.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
+                                subtitle = if (searchQueryText.isNotBlank() || state.selectedGenreFilter != null || state.selectedTagFilter != null) {
                                     "Try clearing your search, genre, or hashtag filter."
                                 } else {
                                     "Scan device storage or import audio files via the buttons above."
@@ -416,8 +425,11 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(state.songs, key = { it.id }) { song ->
-                            val idx = state.songs.indexOf(song)
+                        itemsIndexed(
+                            items = state.songs,
+                            key = { _, s -> s.id },
+                            contentType = { _, _ -> "song_row" }
+                        ) { idx, song ->
                             SongRowItem(
                                 song = song,
                                 isCurrent = playbackState.currentSong?.id == song.id,
@@ -434,7 +446,11 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.ALBUMS -> {
-                    items(state.albums, key = { it.name }) { album ->
+                    items(
+                        items = state.albums,
+                        key = { it.name },
+                        contentType = { "album_card" }
+                    ) { album ->
                         ThemedCard(
                             onClick = { onOpenAlbum(album.name, album.artist) },
                             modifier = Modifier.testTag("album_card_${album.name}")
@@ -489,7 +505,11 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.ARTISTS -> {
-                    items(state.artists, key = { it.name }) { artist ->
+                    items(
+                        items = state.artists,
+                        key = { it.name },
+                        contentType = { "artist_card" }
+                    ) { artist ->
                         ThemedCard(
                             onClick = { onPlaySongs(artist.songs, 0, "ARTIST:${artist.name}") }
                         ) {
@@ -523,7 +543,11 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(state.genreGroups, key = { it.genre.id }) { group ->
+                        items(
+                            items = state.genreGroups,
+                            key = { it.genre.id },
+                            contentType = { "genre_card" }
+                        ) { group ->
                             val genreColor = Color(group.genre.colorHex.toInt())
                             ThemedCard(
                                 onClick = { onOpenGenre(group.genre.id) },
@@ -582,7 +606,11 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.FORMATS -> {
-                    items(state.formats, key = { it.format }) { group ->
+                    items(
+                        items = state.formats,
+                        key = { it.format },
+                        contentType = { "format_card" }
+                    ) { group ->
                         ThemedCard(
                             onClick = { onPlaySongs(group.songs, 0, "FORMAT:${group.format}") }
                         ) {

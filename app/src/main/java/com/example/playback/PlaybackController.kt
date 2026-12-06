@@ -2,16 +2,17 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
-import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.analytics.ListeningSessionTracker
+import com.example.data.database.entity.ListeningSessionEntity
+import com.example.data.model.PlaybackResumeSnapshot
 import com.example.data.model.RepeatModePref
 import com.example.data.model.Song
 import com.example.data.repository.MusicRepository
@@ -29,12 +30,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Immutable
 data class PlaybackUiState(
     val currentSong: Song? = null,
     val queue: List<Song> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModePref = RepeatModePref.OFF,
@@ -54,6 +61,9 @@ class PlaybackController(
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val _progressFlow = MutableStateFlow(PlaybackProgress())
+    val progressFlow: StateFlow<PlaybackProgress> = _progressFlow.asStateFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -79,13 +89,20 @@ class PlaybackController(
                     )
                 }
                 mediaController?.let { controller ->
-                    controller.shuffleModeEnabled = settings.shuffleEnabled
-                    controller.repeatMode = when (settings.repeatMode) {
+                    if (controller.shuffleModeEnabled != settings.shuffleEnabled) {
+                        controller.shuffleModeEnabled = settings.shuffleEnabled
+                    }
+                    val targetRepeat = when (settings.repeatMode) {
                         RepeatModePref.OFF -> Player.REPEAT_MODE_OFF
                         RepeatModePref.ALL -> Player.REPEAT_MODE_ALL
                         RepeatModePref.ONE -> Player.REPEAT_MODE_ONE
                     }
-                    controller.playbackParameters = PlaybackParameters(settings.playbackSpeed)
+                    if (controller.repeatMode != targetRepeat) {
+                        controller.repeatMode = targetRepeat
+                    }
+                    if (controller.playbackParameters.speed != settings.playbackSpeed) {
+                        controller.playbackParameters = PlaybackParameters(settings.playbackSpeed)
+                    }
                 }
             }
         }
@@ -112,6 +129,9 @@ class PlaybackController(
                         controller.playbackParameters = PlaybackParameters(settings.playbackSpeed)
                     }
                     syncStateFromController(controller)
+                    if (controller.isPlaying) {
+                        startProgressLoop()
+                    }
                 }
             },
             ContextCompat.getMainExecutor(context)
@@ -122,7 +142,12 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             sessionTracker.onPlayingStateChanged(isPlaying)
             _uiState.update { it.copy(isPlaying = isPlaying) }
-            if (isPlaying) startProgressLoop() else stopProgressLoop()
+            if (isPlaying) {
+                startProgressLoop()
+            } else {
+                stopProgressLoop()
+                persistResumeSnapshot()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -130,9 +155,56 @@ class PlaybackController(
             val index = controller.currentMediaItemIndex
             val song = activeQueue.getOrNull(index)
             if (song != null) {
-                sessionTracker.onTrackSelected(song, currentSource, controller.isPlaying)
+                when (reason) {
+                    Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> {
+                        sessionTracker.onTrackSelected(
+                            song = song,
+                            source = currentSource,
+                            isPlayingNow = controller.isPlaying,
+                            previousEndReason = ListeningSessionEntity.REASON_NATURAL_END,
+                            forceNewSession = true
+                        )
+                    }
+
+                    Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> {
+                        val endReason = sessionTracker.consumePendingTransitionReason()
+                            ?: ListeningSessionEntity.REASON_SKIPPED_NEXT
+                        sessionTracker.onTrackSelected(
+                            song = song,
+                            source = currentSource,
+                            isPlayingNow = controller.isPlaying,
+                            previousEndReason = endReason,
+                            forceNewSession = true
+                        )
+                    }
+
+                    Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> {
+                        if (sessionTracker.activeSongId() != song.id) {
+                            sessionTracker.onTrackSelected(
+                                song = song,
+                                source = currentSource,
+                                isPlayingNow = controller.isPlaying,
+                                previousEndReason = ListeningSessionEntity.REASON_QUEUE_CHANGED,
+                                forceNewSession = false
+                            )
+                        }
+                    }
+
+                    else -> {
+                        sessionTracker.onTrackSelected(
+                            song = song,
+                            source = currentSource,
+                            isPlayingNow = controller.isPlaying,
+                            previousEndReason = ListeningSessionEntity.REASON_UNKNOWN,
+                            forceNewSession = false
+                        )
+                    }
+                }
+                prewarmNextArtwork(index)
             }
             syncStateFromController(controller)
+            persistResumeSnapshot()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -174,7 +246,7 @@ class PlaybackController(
 
         activeQueue = playable.toMutableList()
         currentSource = source
-        val mediaItems = playable.map { it.toMediaItem() }
+        val mediaItems = playable.map { MediaItemMapper.toMediaItem(it) }
 
         val controller = mediaController
         if (controller == null) {
@@ -184,19 +256,30 @@ class PlaybackController(
         }
 
         val startSong = playable[safeStartIndex]
-        sessionTracker.onTrackSelected(startSong, source, true)
+        sessionTracker.onQueueReplaced()
+        sessionTracker.onTrackSelected(
+            song = startSong,
+            source = source,
+            isPlayingNow = true,
+            previousEndReason = ListeningSessionEntity.REASON_QUEUE_CHANGED,
+            forceNewSession = true
+        )
 
         controller.setMediaItems(mediaItems, safeStartIndex, 0L)
         controller.prepare()
         controller.play()
 
+        prewarmArtworkForIndex(safeStartIndex)
+        prewarmNextArtwork(safeStartIndex)
+        persistResumeSnapshot(overrideIndex = safeStartIndex, overridePositionMs = 0L)
+
+        _progressFlow.value = PlaybackProgress(positionMs = 0L, durationMs = startSong.durationMs)
         _uiState.update {
             it.copy(
                 currentSong = startSong,
                 queue = activeQueue.toList(),
                 currentIndex = safeStartIndex,
                 durationMs = startSong.durationMs,
-                positionMs = 0L,
                 playbackSource = source,
                 errorMessage = null
             )
@@ -212,8 +295,9 @@ class PlaybackController(
         }
         val insertIndex = (controller.currentMediaItemIndex + 1).coerceAtMost(activeQueue.size)
         activeQueue.add(insertIndex, song)
-        controller.addMediaItem(insertIndex, song.toMediaItem())
+        controller.addMediaItem(insertIndex, MediaItemMapper.toMediaItem(song))
         _uiState.update { it.copy(queue = activeQueue.toList()) }
+        persistResumeSnapshot()
     }
 
     fun addToQueue(song: Song) {
@@ -224,13 +308,25 @@ class PlaybackController(
             return
         }
         activeQueue.add(song)
-        controller.addMediaItem(song.toMediaItem())
+        controller.addMediaItem(MediaItemMapper.toMediaItem(song))
         _uiState.update { it.copy(queue = activeQueue.toList()) }
+        persistResumeSnapshot()
     }
 
     fun jumpToQueueIndex(index: Int) {
         val controller = mediaController ?: return
         if (index !in activeQueue.indices) return
+        val currentIdx = controller.currentMediaItemIndex
+        if (index == currentIdx) {
+            sessionTracker.onSeekAway()
+        } else {
+            val reason = if (index < currentIdx) {
+                ListeningSessionEntity.REASON_SKIPPED_PREVIOUS
+            } else {
+                ListeningSessionEntity.REASON_SKIPPED_NEXT
+            }
+            sessionTracker.markPendingTransitionReason(reason)
+        }
         controller.seekToDefaultPosition(index)
         controller.play()
     }
@@ -245,6 +341,7 @@ class PlaybackController(
         activeQueue.removeAt(index)
         controller.removeMediaItem(index)
         syncStateFromController(controller)
+        persistResumeSnapshot()
     }
 
     fun togglePlayPause() {
@@ -261,12 +358,18 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
-        controller.seekTo(positionMs.coerceAtLeast(0L))
-        _uiState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val prevPos = controller.currentPosition.coerceAtLeast(0L)
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (kotlin.math.abs(clamped - prevPos) >= 10_000L) {
+            sessionTracker.onSeekAway()
+        }
+        controller.seekTo(clamped)
+        _progressFlow.value = _progressFlow.value.copy(positionMs = clamped)
     }
 
     fun skipNext() {
         val controller = mediaController ?: return
+        sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_NEXT)
         if (controller.hasNextMediaItem()) {
             controller.seekToNextMediaItem()
         } else if (activeQueue.isNotEmpty()) {
@@ -277,8 +380,12 @@ class PlaybackController(
     fun skipPrevious() {
         val controller = mediaController ?: return
         if (controller.currentPosition > 4000L || !controller.hasPreviousMediaItem()) {
+            if (controller.currentPosition > 4000L) {
+                sessionTracker.onSeekAway()
+            }
             controller.seekTo(0L)
         } else {
+            sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_PREVIOUS)
             controller.seekToPreviousMediaItem()
         }
     }
@@ -343,13 +450,17 @@ class PlaybackController(
         mediaController?.stop()
         mediaController?.clearMediaItems()
         activeQueue.clear()
+        stopProgressLoop()
+        scope.launch {
+            settingsRepository.clearPlaybackResumeSnapshot()
+        }
+        _progressFlow.value = PlaybackProgress()
         _uiState.update {
             it.copy(
                 currentSong = null,
                 queue = emptyList(),
                 currentIndex = -1,
                 isPlaying = false,
-                positionMs = 0L,
                 durationMs = 0L
             )
         }
@@ -369,19 +480,74 @@ class PlaybackController(
     }
 
     private fun syncStateFromController(controller: MediaController) {
+        val count = controller.mediaItemCount
+        if (activeQueue.isEmpty() && count > 0) {
+            val ids = (0 until count).mapNotNull { controller.getMediaItemAt(it).mediaId.toLongOrNull() }
+            if (ids.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val rebuilt = ids.mapNotNull { musicRepository.getSongWithRelationsById(it) }
+                    if (rebuilt.isNotEmpty()) {
+                        launch(Dispatchers.Main.immediate) {
+                            if (activeQueue.isEmpty()) {
+                                activeQueue = rebuilt.toMutableList()
+                                syncStateFromController(controller)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         val idx = controller.currentMediaItemIndex
         val current = activeQueue.getOrNull(idx)
         val dur = controller.duration.takeIf { it > 0L } ?: current?.durationMs ?: 0L
+        _progressFlow.value = PlaybackProgress(
+            positionMs = controller.currentPosition.coerceAtLeast(0L),
+            durationMs = dur
+        )
         _uiState.update {
             it.copy(
                 currentSong = current,
                 queue = activeQueue.toList(),
                 currentIndex = idx,
                 isPlaying = controller.isPlaying,
-                positionMs = controller.currentPosition.coerceAtLeast(0L),
                 durationMs = dur,
                 playbackSource = currentSource
             )
+        }
+    }
+
+    private fun persistResumeSnapshot(
+        overrideIndex: Int? = null,
+        overridePositionMs: Long? = null
+    ) {
+        if (activeQueue.isEmpty()) return
+        val ids = activeQueue.map { it.id }
+        val idx = (overrideIndex ?: mediaController?.currentMediaItemIndex ?: 0).coerceIn(0, ids.lastIndex)
+        val pos = (overridePositionMs ?: mediaController?.currentPosition ?: 0L).coerceAtLeast(0L)
+        val source = currentSource
+        scope.launch {
+            settingsRepository.savePlaybackResumeSnapshot(
+                PlaybackResumeSnapshot(
+                    songIds = ids,
+                    currentIndex = idx,
+                    positionMs = pos,
+                    source = source
+                )
+            )
+        }
+    }
+
+    private fun prewarmArtworkForIndex(index: Int) {
+        val path = activeQueue.getOrNull(index)?.artworkPath ?: return
+        scope.launch {
+            NotificationArtworkHelper.loadNotificationArtworkBytes(context, path)
+        }
+    }
+
+    private fun prewarmNextArtwork(currentIndex: Int) {
+        val nextIndex = currentIndex + 1
+        if (nextIndex in activeQueue.indices) {
+            prewarmArtworkForIndex(nextIndex)
         }
     }
 
@@ -394,11 +560,12 @@ class PlaybackController(
                     val dur = controller.duration.takeIf { it > 0L }
                         ?: _uiState.value.currentSong?.durationMs
                         ?: 0L
-                    _uiState.update {
-                        it.copy(
-                            positionMs = controller.currentPosition.coerceAtLeast(0L),
-                            durationMs = dur
-                        )
+                    _progressFlow.value = PlaybackProgress(
+                        positionMs = controller.currentPosition.coerceAtLeast(0L),
+                        durationMs = dur
+                    )
+                    if (dur > 0L && dur != _uiState.value.durationMs) {
+                        _uiState.update { it.copy(durationMs = dur) }
                     }
                 }
                 delay(250L)
@@ -409,22 +576,5 @@ class PlaybackController(
     private fun stopProgressLoop() {
         progressJob?.cancel()
         progressJob = null
-    }
-
-    private fun Song.toMediaItem(): MediaItem {
-        val artUri = artworkPath?.let { path ->
-            if (path.startsWith("content://")) Uri.parse(path) else Uri.parse("file://$path")
-        }
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .setArtworkUri(artUri)
-            .build()
-        return MediaItem.Builder()
-            .setMediaId(id.toString())
-            .setUri(Uri.parse(audioUri))
-            .setMediaMetadata(metadata)
-            .build()
     }
 }

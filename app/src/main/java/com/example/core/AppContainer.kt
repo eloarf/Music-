@@ -41,7 +41,9 @@ class AppContainer(context: Context) {
         settingsRepository = settingsRepository
     )
 
-    val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(analyticsRepository, settingsRepository)
+    val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(analyticsRepository, settingsRepository).apply {
+        recoverPendingCheckpointOnStartup()
+    }
     val playbackController: PlaybackController = PlaybackController(
         context = context,
         musicRepository = musicRepository,
@@ -53,7 +55,8 @@ class AppContainer(context: Context) {
         listeningDao = database.listeningDao(),
         songDao = database.songDao(),
         tagDao = database.tagDao(),
-        genreDao = database.genreDao()
+        genreDao = database.genreDao(),
+        journalDao = database.journalDao()
     )
 
     val backupManager: BackupManager = BackupManager(

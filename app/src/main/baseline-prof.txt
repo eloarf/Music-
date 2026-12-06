@@ -1,0 +1,44 @@
+# Human-readable ART Baseline Profile rules for PERSONAL MUSIC
+# Prioritizes cold startup, Navigation Compose, 90 Hz library scrolling,
+# Coil artwork decoding, Now Playing, and Media3 background playback service.
+
+# Application & Entrypoint
+HSPLcom/example/PersonalMusicApp;->**(**)**
+HSPLcom/example/MainActivity;->**(**)**
+HSPLcom/example/MainActivityKt;->**(**)**
+HSPLcom/example/core/AppContainer;->**(**)**
+HSPLcom/example/core/AppViewModelFactory;->**(**)**
+
+# Data Layer & Repositories
+HSPLcom/example/data/database/AppDatabase;->**(**)**
+HSPLcom/example/data/database/AppDatabase$Companion;->**(**)**
+HSPLcom/example/data/repository/SettingsRepository;->**(**)**
+HSPLcom/example/data/repository/MusicRepository;->**(**)**
+HSPLcom/example/data/repository/PlaylistRepository;->**(**)**
+HSPLcom/example/data/repository/GenreRepository;->**(**)**
+HSPLcom/example/data/metadata/AudioMetadataReader;->**(**)**
+HSPLcom/example/data/metadata/AudioMetadataReader$Companion;->**(**)**
+
+# Playback Engine & Media3 Service
+HSPLcom/example/playback/PlaybackController;->**(**)**
+HSPLcom/example/playback/MediaItemMapper;->**(**)**
+HSPLcom/example/playback/NotificationArtworkHelper;->**(**)**
+HSPLcom/example/playback/service/MusicPlaybackService;->**(**)**
+HSPLcom/example/playback/service/MusicPlaybackService$Companion;->**(**)**
+
+# Themes & Core UI Components
+HSPLcom/example/themes/ThemePresets;->**(**)**
+HSPLcom/example/ui/theme/ThemeKt;->**(**)**
+HSPLcom/example/ui/components/CommonComponentsKt;->**(**)**
+
+# Primary Screens
+HSPLcom/example/ui/home/HomeViewModel;->**(**)**
+HSPLcom/example/ui/home/HomeScreenKt;->**(**)**
+HSPLcom/example/ui/library/LibraryViewModel;->**(**)**
+HSPLcom/example/ui/library/LibraryScreenKt;->**(**)**
+HSPLcom/example/ui/player/NowPlayingScreenKt;->**(**)**
+HSPLcom/example/ui/player/ArtworkPaletteHelper;->**(**)**
+HSPLcom/example/ui/playlists/PlaylistsViewModel;->**(**)**
+HSPLcom/example/ui/playlists/PlaylistsScreenKt;->**(**)**
+HSPLcom/example/ui/analytics/AnalyticsViewModel;->**(**)**
+HSPLcom/example/ui/analytics/StatisticsScreenKt;->**(**)**

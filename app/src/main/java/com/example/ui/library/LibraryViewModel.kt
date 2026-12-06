@@ -1,6 +1,7 @@
 package com.example.ui.library
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.analytics.DiscoveryEngine
@@ -15,11 +16,17 @@ import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
 import com.example.data.model.UserSettings
 import com.example.data.repository.GenreOperationResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -32,6 +39,7 @@ enum class LibraryTab(val label: String) {
     FORMATS("Formats")
 }
 
+@Immutable
 data class AlbumGroup(
     val name: String,
     val artist: String,
@@ -39,23 +47,27 @@ data class AlbumGroup(
     val songs: List<Song>
 )
 
+@Immutable
 data class ArtistGroup(
     val name: String,
     val albumCount: Int,
     val songs: List<Song>
 )
 
+@Immutable
 data class GenreBrowserGroup(
     val genre: GenreEntity,
     val songs: List<Song>,
     val previewArtworks: List<String>
 )
 
+@Immutable
 data class FormatGroup(
     val format: String,
     val songs: List<Song>
 )
 
+@Immutable
 data class LibraryUiState(
     val songs: List<Song> = emptyList(),
     val albums: List<AlbumGroup> = emptyList(),
@@ -80,6 +92,8 @@ data class LibraryUiState(
 class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    val searchQueryText: StateFlow<String> = searchQuery.asStateFlow()
+
     private val selectedTab = MutableStateFlow(LibraryTab.SONGS)
     private val sortOption = MutableStateFlow(LibrarySortOption.TITLE)
     private val selectedTagFilter = MutableStateFlow<String?>(null)
@@ -89,13 +103,28 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val isScanning = MutableStateFlow(false)
     private val statusBanner = MutableStateFlow<String?>(null)
 
+    init {
+        viewModelScope.launch {
+            container.musicRepository.observeAllSongs()
+                .distinctUntilChanged()
+                .collect { allSongs ->
+                    container.playbackController.refreshSongsInQueue(allSongs)
+                }
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    private val debouncedQuery = searchQuery
+        .debounce { if (it.isBlank()) 0L else 100L }
+        .distinctUntilChanged()
+
     val uiState: StateFlow<LibraryUiState> = combine(
         container.musicRepository.observeAllSongs(),
         container.tagRepository.allTags,
         container.genreRepository.allGenres,
         container.playlistRepository.observePlaylistsWithCounts(),
         container.settingsRepository.userSettings,
-        searchQuery,
+        debouncedQuery,
         selectedTab,
         sortOption,
         selectedTagFilter,
@@ -124,8 +153,6 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val selectionIds = values[11] as Set<Long>
         val scanning = values[12] as Boolean
         val banner = values[13] as String?
-
-        container.playbackController.refreshSongsInQueue(allSongs)
 
         val filtered = allSongs.filter { song ->
             val availOk = settings.showUnavailableTracks || song.isAvailable
@@ -204,7 +231,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             isScanning = scanning,
             statusBanner = banner
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = LibraryUiState()
@@ -214,7 +241,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         container.musicRepository.observeAllSongs().map { all ->
             all.filter { it.album.equals(albumName, ignoreCase = true) }
                 .sortedWith(compareBy<Song> { it.trackNumber }.thenBy { it.title.lowercase() })
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun observeAlbumDefaultGenres(albumName: String): Flow<List<GenreEntity>> =
         container.genreRepository.observeAlbumDefaultGenres(albumName)
@@ -222,23 +249,27 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun observeGenreSongs(genreId: Long): Flow<List<Song>> =
         container.musicRepository.observeAllSongs().map { all ->
             all.filter { song -> song.genres.any { it.id == genreId } }
-        }
+        }.flowOn(Dispatchers.Default)
 
     val discoverySnapshot: StateFlow<DiscoverySnapshot> = combine(
         container.musicRepository.observeAllSongs(),
-        container.database.listeningDao().observeAllSessions(),
+        container.database.listeningDao().observeSongListeningAggregates(),
+        container.database.listeningDao().observeSessionsSince(
+            com.example.core.FormatUtils.startOfDaysAgoMillis(7)
+        ),
         container.database.lyricsDao().observeAllLyrics()
-    ) { allSongs, sessions, allLyrics ->
+    ) { allSongs, aggregates, weekSessions, allLyrics ->
         val lyricsIds = allLyrics.filter {
             it.sourceType != com.example.data.database.entity.SongLyricsEntity.SOURCE_NONE &&
                 (!it.lyricsText.isNullOrBlank() || !it.associatedFileUri.isNullOrBlank())
         }.map { it.songId }.toSet()
-        DiscoveryEngine.buildDiscoverySnapshot(
+        DiscoveryEngine.buildDiscoverySnapshotFromAggregates(
             songs = allSongs,
-            sessions = sessions,
+            aggregates = aggregates,
+            recentWeekSessions = weekSessions,
             lyricsSongIds = lyricsIds
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = DiscoverySnapshot()
@@ -246,6 +277,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     val duplicateReport: StateFlow<DuplicateScanReport> = container.musicRepository.observeAllSongs()
         .map { DuplicateDetector.detect(it) }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -253,11 +285,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         )
 
     fun observeSongPlayCounts(): Flow<Map<Long, Int>> =
-        container.database.listeningDao().observeAllSessions().map { sessions ->
-            sessions.filter { it.songId != null }
-                .groupingBy { it.songId!! }
-                .eachCount()
-        }
+        container.database.listeningDao().observeSongListeningAggregates().map { aggregates ->
+            aggregates.associate { it.songId to it.totalSessions }
+        }.flowOn(Dispatchers.Default)
 
     fun setSearchQuery(value: String) { searchQuery.value = value }
     fun setTab(tab: LibraryTab) { selectedTab.value = tab }

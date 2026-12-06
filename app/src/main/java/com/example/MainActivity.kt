@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -122,10 +130,15 @@ private data class TopNavItem(
 )
 
 class MainActivity : ComponentActivity() {
+    private val openNowPlayingSignal = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.example.backup.LibraryMaintenanceWorker.schedulePeriodic(applicationContext)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
+            openNowPlayingSignal.intValue++
+        }
         val appContainer = (application as PersonalMusicApp).container
         val vmFactory = AppViewModelFactory(appContainer)
 
@@ -136,17 +149,31 @@ class MainActivity : ComponentActivity() {
             PersonalMusicTheme(themeConfig = activeTheme) {
                 PersonalMusicRoot(
                     appContainer = appContainer,
-                    vmFactory = vmFactory
+                    vmFactory = vmFactory,
+                    openNowPlayingTrigger = openNowPlayingSignal.intValue
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) {
+            openNowPlayingSignal.intValue++
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_NOW_PLAYING = "com.example.extra.OPEN_NOW_PLAYING"
     }
 }
 
 @Composable
 private fun PersonalMusicRoot(
     appContainer: com.example.core.AppContainer,
-    vmFactory: AppViewModelFactory
+    vmFactory: AppViewModelFactory,
+    openNowPlayingTrigger: Int
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -247,6 +274,18 @@ private fun PersonalMusicRoot(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = navBackStackEntry?.destination
 
+    var lastConsumedNowPlayingTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(openNowPlayingTrigger, playbackState.currentSong?.id) {
+        if (openNowPlayingTrigger > lastConsumedNowPlayingTrigger && playbackState.currentSong != null) {
+            lastConsumedNowPlayingTrigger = openNowPlayingTrigger
+            if (currentDest?.hasRoute<NowPlayingRoute>() != true) {
+                navController.navigate(NowPlayingRoute) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
     val topNavItems = remember {
         listOf(
             TopNavItem(HomeRoute, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
@@ -292,6 +331,7 @@ private fun PersonalMusicRoot(
                     if (showMiniPlayer) {
                         PersistentMiniPlayer(
                             playbackState = playbackState,
+                            progressFlow = appContainer.playbackController.progressFlow,
                             onOpenNowPlaying = { navController.navigate(NowPlayingRoute) },
                             onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
                             onSkipNext = { appContainer.playbackController.skipNext() }
@@ -357,7 +397,11 @@ private fun PersonalMusicRoot(
         ) {
             NavHost(
                 navController = navController,
-                startDestination = HomeRoute
+                startDestination = HomeRoute,
+                enterTransition = { fadeIn(animationSpec = tween(160, easing = FastOutSlowInEasing)) },
+                exitTransition = { fadeOut(animationSpec = tween(120)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(160, easing = FastOutSlowInEasing)) },
+                popExitTransition = { fadeOut(animationSpec = tween(120)) }
             ) {
                 composable<HomeRoute> {
                     HomeScreen(
@@ -570,9 +614,21 @@ private fun PersonalMusicRoot(
                     )
                 }
 
-                composable<NowPlayingRoute> {
+                composable<NowPlayingRoute>(
+                    enterTransition = {
+                        slideInVertically(animationSpec = tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                            fadeIn(animationSpec = tween(180))
+                    },
+                    exitTransition = { fadeOut(animationSpec = tween(140)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(160)) },
+                    popExitTransition = {
+                        slideOutVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeOut(animationSpec = tween(150))
+                    }
+                ) {
                     NowPlayingScreen(
                         playbackState = playbackState,
+                        progressFlow = appContainer.playbackController.progressFlow,
                         allTags = libraryState.allTags,
                         allGenres = libraryState.allGenres,
                         manualPlaylists = libraryState.manualPlaylists,
@@ -606,6 +662,10 @@ private fun PersonalMusicRoot(
                         onChangeStyleOverride = { override ->
                             settingsViewModel.updateSettings { it.copy(nowPlayingStyleOverride = override) }
                         },
+                        artworkBackgroundEnabled = settingsState.settings.nowPlayingArtworkBackground,
+                        onToggleArtworkBackground = { enabled ->
+                            settingsViewModel.updateSettings { it.copy(nowPlayingArtworkBackground = enabled) }
+                        },
                         onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) },
                         onSetRating = { songId, rating -> libraryViewModel.setSongRating(songId, rating) }
                     )
@@ -617,6 +677,7 @@ private fun PersonalMusicRoot(
                         songId = route.songId,
                         viewModel = lyricsViewModel,
                         playbackState = playbackState,
+                        progressFlow = appContainer.playbackController.progressFlow,
                         onBack = { navController.popBackStack() },
                         onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
                         onSeekTo = { pos -> appContainer.playbackController.seekTo(pos) }

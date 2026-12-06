@@ -60,6 +60,9 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE id = :id")
     suspend fun getSongById(id: Long): SongEntity?
 
+    @Query("SELECT isFavorite FROM songs WHERE id = :id LIMIT 1")
+    fun observeIsFavorite(id: Long): Flow<Boolean?>
+
     @Query("SELECT * FROM songs WHERE audioUri = :uri LIMIT 1")
     suspend fun getSongByUri(uri: String): SongEntity?
 

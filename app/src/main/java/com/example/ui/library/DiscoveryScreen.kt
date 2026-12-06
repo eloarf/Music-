@@ -200,7 +200,11 @@ fun DiscoveryScreen(
                     )
                 }
             } else {
-                itemsIndexed(activeSongs, key = { _, s -> s.id }) { idx, song ->
+                itemsIndexed(
+                    items = activeSongs,
+                    key = { _, s -> s.id },
+                    contentType = { _, _ -> "song_row" }
+                ) { idx, song ->
                     SongRowItem(
                         song = song,
                         isCurrent = playbackState.currentSong?.id == song.id,

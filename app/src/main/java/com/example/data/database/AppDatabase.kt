@@ -8,6 +8,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.analytics.AnalyticsTimeUtils
+import java.util.TimeZone
 import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.JournalDao
 import com.example.data.database.dao.ListeningDao
@@ -15,6 +17,7 @@ import com.example.data.database.dao.LyricsDao
 import com.example.data.database.dao.PlaylistDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
+import com.example.data.database.entity.ActiveSessionCheckpointEntity
 import com.example.data.database.entity.AlbumDefaultGenreEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
@@ -42,11 +45,12 @@ import com.example.genres.GenreNormalizer
         SongGenreCrossRef::class,
         AlbumDefaultGenreEntity::class,
         ListeningSessionEntity::class,
+        ActiveSessionCheckpointEntity::class,
         DailyListeningSummaryEntity::class,
         SongLyricsEntity::class,
         JournalEntryEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -294,13 +298,100 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `endReason` TEXT NOT NULL DEFAULT 'UNKNOWN'")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `checkpointId` TEXT")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_listening_sessions_checkpointId` ON `listening_sessions` (`checkpointId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `active_session_checkpoint` (
+                        `id` INTEGER NOT NULL,
+                        `checkpointId` TEXT NOT NULL,
+                        `songId` INTEGER,
+                        `songTitleSnapshot` TEXT NOT NULL,
+                        `artistSnapshot` TEXT NOT NULL,
+                        `albumSnapshot` TEXT NOT NULL,
+                        `genreSnapshot` TEXT NOT NULL,
+                        `songDurationMs` INTEGER NOT NULL,
+                        `sessionWallStartMs` INTEGER NOT NULL,
+                        `accumulatedPlayMs` INTEGER NOT NULL,
+                        `lastUpdatedWallMs` INTEGER NOT NULL,
+                        `playbackSource` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        /**
+         * Schema v4 -> v5: Store captured local day key (`yyyy-MM-dd`) and UTC offset minutes on
+         * `listening_sessions` and `active_session_checkpoint`.
+         *
+         * Backfill note: Pre-v5 rows only persisted epoch millis, so historical rows are backfilled
+         * using the device's default TimeZone at migration time (estimate if the user traveled across
+         * timezones prior to upgrading).
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `localDayKey` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `utcOffsetMinutes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `localDayKey` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `utcOffsetMinutes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_listening_sessions_localDayKey` ON `listening_sessions` (`localDayKey`)"
+                )
+
+                val tz = TimeZone.getDefault()
+
+                val sessionUpdates = mutableListOf<Triple<Long, String, Int>>()
+                db.query("SELECT `id`, `sessionStart` FROM `listening_sessions`").use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val startIdx = cursor.getColumnIndex("sessionStart")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || startIdx < 0) continue
+                        val id = cursor.getLong(idIdx)
+                        val startMs = cursor.getLong(startIdx)
+                        val offsetMin = AnalyticsTimeUtils.utcOffsetMinutesFor(startMs, tz)
+                        val dayKey = AnalyticsTimeUtils.formatLocalDayKey(startMs, offsetMin)
+                        sessionUpdates += Triple(id, dayKey, offsetMin)
+                    }
+                }
+                sessionUpdates.forEach { (id, dayKey, offsetMin) ->
+                    db.execSQL(
+                        "UPDATE `listening_sessions` SET `localDayKey` = ?, `utcOffsetMinutes` = ? WHERE `id` = ?",
+                        arrayOf<Any>(dayKey, offsetMin, id)
+                    )
+                }
+
+                db.query("SELECT `id`, `sessionWallStartMs` FROM `active_session_checkpoint`").use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val startIdx = cursor.getColumnIndex("sessionWallStartMs")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || startIdx < 0) continue
+                        val id = cursor.getLong(idIdx)
+                        val startMs = cursor.getLong(startIdx)
+                        val offsetMin = AnalyticsTimeUtils.utcOffsetMinutesFor(startMs, tz)
+                        val dayKey = AnalyticsTimeUtils.formatLocalDayKey(startMs, offsetMin)
+                        db.execSQL(
+                            "UPDATE `active_session_checkpoint` SET `localDayKey` = ?, `utcOffsetMinutes` = ? WHERE `id` = ?",
+                            arrayOf<Any>(dayKey, offsetMin, id)
+                        )
+                    }
+                }
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

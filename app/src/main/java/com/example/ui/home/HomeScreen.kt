@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -106,7 +109,8 @@ fun HomeScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.background),
+            .background(tokens.background)
+            .statusBarsPadding(),
         contentPadding = PaddingValues(
             start = tokens.screenPadding,
             end = tokens.screenPadding,
@@ -319,8 +323,11 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        items(state.recentSongs.take(6), key = { "recent_${it.id}" }) { song ->
-                            val idx = state.recentSongs.indexOf(song)
+                        itemsIndexed(
+                            items = state.recentSongs.take(6),
+                            key = { _, it -> "recent_${it.id}" },
+                            contentType = { _, _ -> "song_row" }
+                        ) { idx, song ->
                             SongRowItem(
                                 song = song,
                                 isCurrent = playbackState.currentSong?.id == song.id,
@@ -342,7 +349,11 @@ fun HomeScreen(
                                     color = tokens.onBackground
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(state.myPlaylists, key = { "pl_${it.id}" }) { pl ->
+                                    items(
+                                        items = state.myPlaylists,
+                                        key = { "pl_${it.id}" },
+                                        contentType = { "playlist_card" }
+                                    ) { pl ->
                                         ThemedCard(
                                             modifier = Modifier.width(164.dp),
                                             onClick = { onOpenPlaylist(pl.id) }
@@ -424,7 +435,11 @@ fun HomeScreen(
                                     )
                                 }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(state.recentJournalEntries, key = { "j_${it.id}" }) { entry ->
+                                    items(
+                                        items = state.recentJournalEntries,
+                                        key = { "j_${it.id}" },
+                                        contentType = { "journal_card" }
+                                    ) { entry ->
                                         ThemedCard(
                                             modifier = Modifier.width(220.dp),
                                             onClick = onOpenJournal
@@ -518,7 +533,11 @@ fun HomeScreen(
                     color = tokens.onBackground
                 )
             }
-            items(state.recentSessions, key = { "sess_${it.id}" }) { session ->
+            items(
+                items = state.recentSessions,
+                key = { "sess_${it.id}" },
+                contentType = { "session_row" }
+            ) { session ->
                 ThemedCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -591,8 +610,11 @@ private fun HorizontalSongCarousel(
             headerAction?.invoke()
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(songs, key = { "${source}_${it.id}" }) { song ->
-                val index = songs.indexOf(song)
+            itemsIndexed(
+                items = songs,
+                key = { _, it -> "${source}_${it.id}" },
+                contentType = { _, _ -> "carousel_song" }
+            ) { index, song ->
                 ThemedCard(
                     modifier = Modifier.width(154.dp),
                     onClick = { onPlaySongs(songs, index, source) }
@@ -647,8 +669,8 @@ private fun HorizontalSongCarousel(
                     }
                     TextButton(
                         onClick = { onOpenSongMore(song) },
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Options", style = MaterialTheme.typography.labelSmall)
                     }
@@ -752,19 +774,28 @@ private fun HomeHeroHeader(
     onOpenWrapped: () -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    val heroBrush = when (tokens.config.family) {
-        ThemeFamily.PLAYFUL -> Brush.linearGradient(
-            listOf(tokens.primary.copy(alpha = 0.24f), tokens.secondary.copy(alpha = 0.24f))
-        )
-        ThemeFamily.EXPERIMENTAL -> Brush.linearGradient(
-            listOf(tokens.primary.copy(alpha = 0.22f), tokens.accent.copy(alpha = 0.20f))
-        )
-        ThemeFamily.RETRO -> Brush.verticalGradient(
-            listOf(tokens.surfaceVariant, tokens.surface)
-        )
-        ThemeFamily.MINIMAL -> Brush.verticalGradient(
-            listOf(tokens.surface, tokens.surfaceVariant.copy(alpha = 0.6f))
-        )
+    val heroBrush = remember(
+        tokens.config.family,
+        tokens.primary,
+        tokens.secondary,
+        tokens.accent,
+        tokens.surface,
+        tokens.surfaceVariant
+    ) {
+        when (tokens.config.family) {
+            ThemeFamily.PLAYFUL -> Brush.linearGradient(
+                listOf(tokens.primary.copy(alpha = 0.24f), tokens.secondary.copy(alpha = 0.24f))
+            )
+            ThemeFamily.EXPERIMENTAL -> Brush.linearGradient(
+                listOf(tokens.primary.copy(alpha = 0.22f), tokens.accent.copy(alpha = 0.20f))
+            )
+            ThemeFamily.RETRO -> Brush.verticalGradient(
+                listOf(tokens.surfaceVariant, tokens.surface)
+            )
+            ThemeFamily.MINIMAL -> Brush.verticalGradient(
+                listOf(tokens.surface, tokens.surfaceVariant.copy(alpha = 0.6f))
+            )
+        }
     }
 
     Surface(

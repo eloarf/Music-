@@ -87,6 +87,7 @@ fun JournalScreen(
     onBack: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchQueryText by viewModel.searchQueryText.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -223,12 +224,12 @@ fun JournalScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = state.searchQuery,
+                            value = searchQueryText,
                             onValueChange = viewModel::setSearchQuery,
                             placeholder = { Text("Search journal notes, songs, artists, albums...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
-                                if (state.searchQuery.isNotEmpty()) {
+                                if (searchQueryText.isNotEmpty()) {
                                     IconButton(onClick = { viewModel.setSearchQuery("") }) {
                                         Icon(Icons.Default.Close, contentDescription = "Clear search")
                                     }
@@ -339,7 +340,11 @@ fun JournalScreen(
                         )
                     }
                 } else {
-                    items(state.entries, key = { it.id }) { entry ->
+                    items(
+                        items = state.entries,
+                        key = { it.id },
+                        contentType = { "journal_entry" }
+                    ) { entry ->
                         JournalEntryCard(
                             entry = entry,
                             onEdit = { editingEntry = entry },
@@ -448,10 +453,10 @@ private fun JournalEntryCard(
                 }
             }
             Row {
-                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onEdit) {
                     Icon(Icons.Default.Edit, contentDescription = "Edit entry", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete entry", modifier = Modifier.size(18.dp), tint = tokens.mutedText)
                 }
             }

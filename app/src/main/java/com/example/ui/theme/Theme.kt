@@ -9,7 +9,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -25,6 +27,7 @@ import com.example.themes.PlaylistCardStyle
 import com.example.themes.ThemeFamily
 import com.example.themes.ThemePresets
 
+@Immutable
 data class PersonalThemeTokens(
     val config: AppThemeConfig,
     val primary: Color,
@@ -141,59 +144,63 @@ fun PersonalMusicTheme(
     themeConfig: AppThemeConfig = ThemePresets.MinimalObsidian,
     content: @Composable () -> Unit
 ) {
-    val tokens = buildThemeTokens(themeConfig)
-    val colorScheme = if (themeConfig.isDark) {
-        darkColorScheme(
-            primary = tokens.primary,
-            onPrimary = tokens.onPrimary,
-            primaryContainer = tokens.surfaceVariant,
-            onPrimaryContainer = tokens.onSurface,
-            secondary = tokens.secondary,
-            onSecondary = tokens.onPrimary,
-            secondaryContainer = tokens.surfaceVariant,
-            onSecondaryContainer = tokens.onSurface,
-            tertiary = tokens.accent,
-            onTertiary = tokens.onPrimary,
-            background = tokens.background,
-            onBackground = tokens.onBackground,
-            surface = tokens.surface,
-            onSurface = tokens.onSurface,
-            surfaceVariant = tokens.surfaceVariant,
-            onSurfaceVariant = tokens.mutedText,
-            outline = tokens.cardBorderColor.takeIf { it != Color.Transparent }
-                ?: tokens.onSurface.copy(alpha = 0.18f)
-        )
-    } else {
-        lightColorScheme(
-            primary = tokens.primary,
-            onPrimary = tokens.onPrimary,
-            primaryContainer = tokens.surfaceVariant,
-            onPrimaryContainer = tokens.onSurface,
-            secondary = tokens.secondary,
-            onSecondary = tokens.onBackground,
-            secondaryContainer = tokens.surfaceVariant,
-            onSecondaryContainer = tokens.onSurface,
-            tertiary = tokens.accent,
-            onTertiary = tokens.onPrimary,
-            background = tokens.background,
-            onBackground = tokens.onBackground,
-            surface = tokens.surface,
-            onSurface = tokens.onSurface,
-            surfaceVariant = tokens.surfaceVariant,
-            onSurfaceVariant = tokens.mutedText,
-            outline = tokens.cardBorderColor.takeIf { it != Color.Transparent }
-                ?: tokens.onSurface.copy(alpha = 0.18f)
-        )
+    val tokens = remember(themeConfig) { buildThemeTokens(themeConfig) }
+    val colorScheme = remember(tokens, themeConfig.isDark) {
+        if (themeConfig.isDark) {
+            darkColorScheme(
+                primary = tokens.primary,
+                onPrimary = tokens.onPrimary,
+                primaryContainer = tokens.surfaceVariant,
+                onPrimaryContainer = tokens.onSurface,
+                secondary = tokens.secondary,
+                onSecondary = tokens.onPrimary,
+                secondaryContainer = tokens.surfaceVariant,
+                onSecondaryContainer = tokens.onSurface,
+                tertiary = tokens.accent,
+                onTertiary = tokens.onPrimary,
+                background = tokens.background,
+                onBackground = tokens.onBackground,
+                surface = tokens.surface,
+                onSurface = tokens.onSurface,
+                surfaceVariant = tokens.surfaceVariant,
+                onSurfaceVariant = tokens.mutedText,
+                outline = tokens.cardBorderColor.takeIf { it != Color.Transparent }
+                    ?: tokens.onSurface.copy(alpha = 0.18f)
+            )
+        } else {
+            lightColorScheme(
+                primary = tokens.primary,
+                onPrimary = tokens.onPrimary,
+                primaryContainer = tokens.surfaceVariant,
+                onPrimaryContainer = tokens.onSurface,
+                secondary = tokens.secondary,
+                onSecondary = tokens.onBackground,
+                secondaryContainer = tokens.surfaceVariant,
+                onSecondaryContainer = tokens.onSurface,
+                tertiary = tokens.accent,
+                onTertiary = tokens.onPrimary,
+                background = tokens.background,
+                onBackground = tokens.onBackground,
+                surface = tokens.surface,
+                onSurface = tokens.onSurface,
+                surfaceVariant = tokens.surfaceVariant,
+                onSurfaceVariant = tokens.mutedText,
+                outline = tokens.cardBorderColor.takeIf { it != Color.Transparent }
+                    ?: tokens.onSurface.copy(alpha = 0.18f)
+            )
+        }
     }
 
     val radius = themeConfig.cornerRadiusDp.coerceIn(0f, 36f)
-    val shapes = Shapes(
-        extraSmall = RoundedCornerShape((radius * 0.35f).dp),
-        small = RoundedCornerShape((radius * 0.6f).dp),
-        medium = RoundedCornerShape(radius.dp),
-        large = RoundedCornerShape((radius * 1.25f).coerceAtMost(36f).dp),
-        extraLarge = RoundedCornerShape((radius * 1.5f).coerceAtMost(40f).dp)
-    )
+    val shapes = remember(radius) {
+        Shapes(
+            extraSmall = RoundedCornerShape((radius * 0.35f).dp),
+            small = RoundedCornerShape((radius * 0.6f).dp),
+            medium = RoundedCornerShape(radius.dp),
+            large = RoundedCornerShape((radius * 1.25f).coerceAtMost(36f).dp),
+            extraLarge = RoundedCornerShape((radius * 1.5f).coerceAtMost(40f).dp)
+        )
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -204,7 +211,9 @@ fun PersonalMusicTheme(
         }
     }
 
-    val typography = buildTypography(tokens.displayFontFamily, tokens.bodyFontFamily)
+    val typography = remember(tokens.displayFontFamily, tokens.bodyFontFamily) {
+        buildTypography(tokens.displayFontFamily, tokens.bodyFontFamily)
+    }
 
     CompositionLocalProvider(LocalPersonalThemeTokens provides tokens) {
         MaterialTheme(

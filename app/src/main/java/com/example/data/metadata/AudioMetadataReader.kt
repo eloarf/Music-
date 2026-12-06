@@ -1,14 +1,18 @@
 package com.example.data.metadata
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.genres.GenreNormalizer
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 data class ExtractedAudioMetadata(
     val fileName: String,
@@ -163,13 +167,69 @@ class AudioMetadataReader(private val context: Context) {
                 .take(24)
             val file = File(artworkCacheDir, "art_$hash.jpg")
             if (!file.exists() || file.length() == 0L) {
+                val optimizedBytes = downscaleArtworkBytes(bytes, maxDimensionPx = MAX_ARTWORK_DIM_PX)
                 FileOutputStream(file).use { out ->
-                    out.write(bytes)
+                    out.write(optimizedBytes)
                 }
             }
             file.absolutePath
         } catch (_: Exception) {
             null
+        }
+    }
+
+    companion object {
+        const val MAX_ARTWORK_DIM_PX = 720
+        private const val MAX_DIRECT_PASS_BYTES = 240 * 1024
+
+        fun downscaleArtworkBytes(
+            bytes: ByteArray,
+            maxDimensionPx: Int = MAX_ARTWORK_DIM_PX,
+            jpegQuality: Int = 86
+        ): ByteArray {
+            if (bytes.isEmpty()) return bytes
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return bytes
+
+            if (srcW <= maxDimensionPx && srcH <= maxDimensionPx && bytes.size <= MAX_DIRECT_PASS_BYTES) {
+                return bytes
+            }
+
+            var inSampleSize = 1
+            while ((srcW / (inSampleSize * 2)) >= maxDimensionPx &&
+                (srcH / (inSampleSize * 2)) >= maxDimensionPx
+            ) {
+                inSampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return bytes
+            var finalBitmap = decoded
+            return try {
+                val maxSide = maxOf(decoded.width, decoded.height)
+                if (maxSide > maxDimensionPx) {
+                    val scale = maxDimensionPx.toFloat() / maxSide.toFloat()
+                    val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                    finalBitmap = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                }
+                val output = ByteArrayOutputStream()
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)
+                output.toByteArray().takeIf { it.isNotEmpty() } ?: bytes
+            } finally {
+                if (finalBitmap !== decoded && !finalBitmap.isRecycled) {
+                    finalBitmap.recycle()
+                }
+                if (!decoded.isRecycled) {
+                    decoded.recycle()
+                }
+            }
         }
     }
 

@@ -272,7 +272,11 @@ fun GenreDetailScreen(
                     )
                 }
             } else {
-                itemsIndexed(sortedSongs, key = { _, s -> s.id }) { index, song ->
+                itemsIndexed(
+                    items = sortedSongs,
+                    key = { _, s -> s.id },
+                    contentType = { _, _ -> "song_row" }
+                ) { index, song ->
                     SongRowItem(
                         song = song,
                         isCurrent = playbackState.currentSong?.id == song.id,

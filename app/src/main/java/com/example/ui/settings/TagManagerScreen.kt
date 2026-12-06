@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +49,7 @@ import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 import com.example.ui.theme.ThemeColorSwatches
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagManagerScreen(
     viewModel: SettingsViewModel,
@@ -109,21 +112,31 @@ fun TagManagerScreen(
                             Icon(Icons.Default.Add, contentDescription = "Add tag")
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         ThemeColorSwatches.primaries.take(7).forEach { hex ->
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Color(hex.toInt()))
-                                    .border(
-                                        width = if (hex == selectedColor) 3.dp else 1.dp,
-                                        color = tokens.onSurface,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { selectedColor = hex }
-                            )
+                                    .clickable { selectedColor = hex },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(hex.toInt()))
+                                        .border(
+                                            width = if (hex == selectedColor) 3.dp else 1.dp,
+                                            color = tokens.onSurface,
+                                            shape = CircleShape
+                                        )
+                                )
+                            }
                         }
                     }
                 }

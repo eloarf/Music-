@@ -1,6 +1,7 @@
 package com.example.ui.settings
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.backup.BackupPreview
@@ -13,13 +14,16 @@ import com.example.data.model.UserSettings
 import com.example.data.repository.GenreOperationResult
 import com.example.themes.AppThemeConfig
 import com.example.themes.ThemePresets
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@Immutable
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
     val activeTheme: AppThemeConfig = ThemePresets.MinimalObsidian,
@@ -73,7 +77,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             pendingBackupPreview = preview,
             statusMessage = msg
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = SettingsUiState()

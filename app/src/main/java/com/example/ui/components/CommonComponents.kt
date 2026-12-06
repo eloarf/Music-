@@ -46,27 +46,38 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.core.FormatUtils
 import com.example.data.model.Song
+import com.example.playback.PlaybackProgress
 import com.example.playback.PlaybackUiState
 import com.example.themes.ArtworkPresentation
 import com.example.themes.ThemeFamily
 import com.example.ui.theme.LocalPersonalThemeTokens
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import kotlin.math.roundToInt
 
 @Composable
 fun ThemedCard(
@@ -111,26 +122,34 @@ fun ArtworkImage(
     val tokens = LocalPersonalThemeTokens.current
     val shape = overrideShape ?: tokens.artworkShape
     val isTilted = tokens.config.artworkPresentation == ArtworkPresentation.TILTING_STACK && overrideShape == null
+    val context = LocalContext.current
+    val targetPx = with(LocalDensity.current) { size.toPx().roundToInt().coerceIn(64, 1080) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "art_spin")
-    val angle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vinyl_angle"
-    )
-    val rotation = if (spinWhenPlaying && isPlaying) angle else 0f
-
-    val model: Any? = artworkPath?.let { path ->
-        when {
-            path.startsWith("content://") -> Uri.parse(path)
-            File(path).exists() -> File(path)
-            else -> null
+    val imageRequest = remember(artworkPath, targetPx, context) {
+        artworkPath?.takeIf { it.isNotBlank() }?.let { path ->
+            val dataModel: Any = if (path.startsWith("content://")) Uri.parse(path) else File(path)
+            ImageRequest.Builder(context)
+                .data(dataModel)
+                .size(targetPx)
+                .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(false)
+                .build()
         }
     }
+    var hasLoadError by remember(imageRequest) { mutableStateOf(false) }
+
+    val placeholderBrush = remember(tokens.primary, tokens.accent) {
+        Brush.linearGradient(
+            listOf(
+                tokens.primary.copy(alpha = 0.28f),
+                tokens.accent.copy(alpha = 0.28f)
+            )
+        )
+    }
+
+    val borderWidth = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 1.5.dp else 0.5.dp
+    val borderColor = remember(tokens.onSurface) { tokens.onSurface.copy(alpha = 0.14f) }
 
     Box(modifier = modifier.size(size)) {
         if (isTilted) {
@@ -142,32 +161,42 @@ fun ArtworkImage(
                     .background(tokens.accent.copy(alpha = 0.45f))
             )
         }
+        val spinModifier = if (spinWhenPlaying && isPlaying) {
+            val infiniteTransition = rememberInfiniteTransition(label = "art_spin")
+            val angle by infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 12000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "vinyl_angle"
+            )
+            Modifier.graphicsLayer { rotationZ = angle }
+        } else {
+            Modifier
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .rotate(rotation)
+                .then(spinModifier)
                 .clip(shape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            tokens.primary.copy(alpha = 0.28f),
-                            tokens.accent.copy(alpha = 0.28f)
-                        )
-                    )
-                )
+                .background(placeholderBrush)
                 .border(
-                    width = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 1.5.dp else 0.5.dp,
-                    color = tokens.onSurface.copy(alpha = 0.14f),
+                    width = borderWidth,
+                    color = borderColor,
                     shape = shape
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (model != null) {
+            if (imageRequest != null && !hasLoadError) {
                 AsyncImage(
-                    model = model,
+                    model = imageRequest,
                     contentDescription = "$title artwork",
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
+                    onError = { hasLoadError = true }
                 )
             } else {
                 Icon(
@@ -380,6 +409,7 @@ fun SongRowItem(
 @Composable
 fun PersistentMiniPlayer(
     playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -387,9 +417,6 @@ fun PersistentMiniPlayer(
 ) {
     val song = playbackState.currentSong ?: return
     val tokens = LocalPersonalThemeTokens.current
-    val progress = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs).coerceIn(0f, 1f)
-    } else 0f
 
     Surface(
         modifier = modifier
@@ -457,16 +484,37 @@ fun PersistentMiniPlayer(
                     )
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp),
-                color = tokens.primary,
+            MiniPlayerProgressBar(
+                progressFlow = progressFlow,
+                fallbackDurationMs = playbackState.durationMs,
+                primaryColor = tokens.primary,
                 trackColor = tokens.onSurface.copy(alpha = 0.12f)
             )
         }
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    primaryColor: Color,
+    trackColor: Color
+) {
+    val prog by progressFlow.collectAsStateWithLifecycle()
+    val duration = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val progress = if (duration > 0L) {
+        (prog.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    } else 0f
+
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp),
+        color = primaryColor,
+        trackColor = trackColor
+    )
 }
 
 @Composable

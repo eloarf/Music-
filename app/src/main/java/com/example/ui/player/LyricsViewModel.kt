@@ -1,6 +1,7 @@
 package com.example.ui.player
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
@@ -8,16 +9,21 @@ import com.example.data.lyrics.LyricLine
 import com.example.data.lyrics.LyricsParser
 import com.example.data.model.Song
 import com.example.data.repository.ResolvedLyrics
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@Immutable
 data class LyricsUiState(
     val song: Song? = null,
     val resolved: ResolvedLyrics? = null,
@@ -30,17 +36,21 @@ class LyricsViewModel(private val container: AppContainer) : ViewModel() {
     private val explicitSongId = MutableStateFlow<Long?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
 
+    private val currentPlaybackSongFlow = container.playbackController.uiState
+        .map { it.currentSong }
+        .distinctUntilChanged()
+
     private val activeSongFlow = combine(
         explicitSongId,
-        container.playbackController.uiState,
+        currentPlaybackSongFlow,
         container.musicRepository.observeAllSongs()
-    ) { targetId, playbackState, allSongs ->
+    ) { targetId, currentPlaybackSong, allSongs ->
         if (targetId != null && targetId > 0L) {
-            allSongs.firstOrNull { it.id == targetId } ?: playbackState.currentSong
+            allSongs.firstOrNull { it.id == targetId } ?: currentPlaybackSong
         } else {
-            playbackState.currentSong
+            currentPlaybackSong
         }
-    }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<LyricsUiState> = activeSongFlow
         .flatMapLatest { song ->
@@ -55,6 +65,7 @@ class LyricsViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),

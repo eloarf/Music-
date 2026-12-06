@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -96,7 +98,8 @@ fun StatisticsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.background),
+            .background(tokens.background)
+            .statusBarsPadding(),
         contentPadding = PaddingValues(
             start = tokens.screenPadding,
             end = tokens.screenPadding,
@@ -142,17 +145,18 @@ fun StatisticsScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    val ctaOverlayBrush = remember {
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.78f),
+                                Color.Black.copy(alpha = 0.35f)
+                            )
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color.Black.copy(alpha = 0.78f),
-                                        Color.Black.copy(alpha = 0.35f)
-                                    )
-                                )
-                            )
+                            .background(ctaOverlayBrush)
                     )
                     Column(
                         modifier = Modifier
@@ -251,6 +255,12 @@ fun StatisticsScreen(
                 )
             }
         } else {
+            item {
+                HourlyHistogramCard(hourlyMinutes = stats.hourlyMinutes)
+            }
+            item {
+                WeekdayListeningCard(weekdayMinutes = stats.weekdayMinutes)
+            }
             if (stats.topSongs.isNotEmpty()) {
                 item {
                     Text(
@@ -259,7 +269,11 @@ fun StatisticsScreen(
                         color = tokens.onBackground
                     )
                 }
-                itemsIndexed(stats.topSongs) { index, top ->
+                itemsIndexed(
+                    items = stats.topSongs,
+                    key = { index, top -> top.songId ?: "s_${index}_${top.name}" },
+                    contentType = { _, _ -> "top_song" }
+                ) { index, top ->
                     ThemedCard(
                         onClick = { top.songId?.let { viewModel.playSongById(it) } }
                     ) {
@@ -317,7 +331,11 @@ fun StatisticsScreen(
                         color = tokens.onBackground
                     )
                 }
-                items(stats.topArtists, key = { it.name }) { artist ->
+                items(
+                    items = stats.topArtists,
+                    key = { it.name },
+                    contentType = { "top_artist" }
+                ) { artist ->
                     ThemedCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -351,7 +369,11 @@ fun StatisticsScreen(
                         modifier = Modifier.testTag("stats_top_albums_header")
                     )
                 }
-                items(stats.topAlbums, key = { "album_${it.name}" }) { album ->
+                items(
+                    items = stats.topAlbums,
+                    key = { "album_${it.name}" },
+                    contentType = { "top_album" }
+                ) { album ->
                     ThemedCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -408,7 +430,8 @@ fun StatisticsScreen(
                 }
                 items(
                     items = stats.genreBreakdown,
-                    key = { "${it.isUnclassified}_${it.name}" }
+                    key = { "${it.isUnclassified}_${it.name}" },
+                    contentType = { "genre_breakdown" }
                 ) { genre ->
                     GenreBreakdownCard(genre = genre)
                 }
@@ -895,3 +918,147 @@ private fun WeeklyActivityChart(points: List<DailyStatPoint>) {
         }
     }
 }
+
+@Composable
+private fun HourlyHistogramCard(hourlyMinutes: List<Long>) {
+    val tokens = LocalPersonalThemeTokens.current
+    val hours = if (hourlyMinutes.size == 24) hourlyMinutes else List(24) { hourlyMinutes.getOrElse(it) { 0L } }
+    val peakHour = hours.indices.maxByOrNull { hours[it] } ?: 0
+    val maxMin = (hours.maxOrNull() ?: 0L).coerceAtLeast(1L)
+
+    ThemedCard(modifier = Modifier.testTag("stats_hour_histogram_card")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Schedule, contentDescription = null, tint = tokens.primary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Listening Hours (24h)", style = MaterialTheme.typography.titleMedium)
+            }
+            if ((hours.getOrNull(peakHour) ?: 0L) > 0L) {
+                Surface(shape = tokens.pillShape, color = tokens.surfaceVariant) {
+                    Text(
+                        text = String.format(Locale.US, "Peak %02d:00", peakHour),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(96.dp)
+        ) {
+            val slotW = size.width / 24f
+            val barW = (slotW * 0.65f).coerceAtLeast(3.dp.toPx())
+            hours.forEachIndexed { hr, mins ->
+                val ratio = (mins.toFloat() / maxMin.toFloat()).coerceIn(0f, 1f)
+                val barH = if (mins > 0L) (size.height * ratio).coerceAtLeast(4.dp.toPx()) else 2.dp.toPx()
+                val left = hr * slotW + (slotW - barW) / 2f
+                drawRoundRect(
+                    color = when {
+                        mins <= 0L -> tokens.onSurface.copy(alpha = 0.08f)
+                        hr == peakHour -> tokens.accent
+                        else -> tokens.primary
+                    },
+                    topLeft = Offset(left, size.height - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            listOf("0h", "6h", "12h", "18h", "23h").forEach { lbl ->
+                Text(lbl, style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekdayListeningCard(weekdayMinutes: List<Long>) {
+    val tokens = LocalPersonalThemeTokens.current
+    val labels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val minsByDay = List(7) { idx -> weekdayMinutes.getOrElse(idx) { 0L } }
+    val maxMin = (minsByDay.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    val peakIdx = minsByDay.indices.maxByOrNull { minsByDay[it] } ?: 0
+
+    ThemedCard(modifier = Modifier.testTag("stats_weekday_chart_card")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = tokens.secondary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Listening by Day of Week", style = MaterialTheme.typography.titleMedium)
+            }
+            if (minsByDay[peakIdx] > 0L) {
+                Text(
+                    text = "${labels[peakIdx]} top",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.secondary
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+        ) {
+            val slotW = size.width / 7f
+            val barW = (slotW * 0.5f).coerceAtMost(32.dp.toPx())
+            minsByDay.forEachIndexed { idx, mins ->
+                val ratio = (mins.toFloat() / maxMin.toFloat()).coerceIn(0f, 1f)
+                val barH = if (mins > 0L) (size.height * ratio).coerceAtLeast(5.dp.toPx()) else 2.dp.toPx()
+                val left = idx * slotW + (slotW - barW) / 2f
+                drawRoundRect(
+                    color = tokens.onSurface.copy(alpha = 0.07f),
+                    topLeft = Offset(left, 0f),
+                    size = Size(barW, size.height),
+                    cornerRadius = CornerRadius(8f, 8f)
+                )
+                drawRoundRect(
+                    color = when {
+                        mins <= 0L -> tokens.mutedText.copy(alpha = 0.25f)
+                        idx == peakIdx -> tokens.secondary
+                        else -> tokens.primary
+                    },
+                    topLeft = Offset(left, size.height - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(8f, 8f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceAround
+        ) {
+            minsByDay.forEachIndexed { idx, mins ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(labels[idx], style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                    if (mins > 0L) {
+                        Text(
+                            text = "${mins}m",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (idx == peakIdx) tokens.secondary else tokens.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
