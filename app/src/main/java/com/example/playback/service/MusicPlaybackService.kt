@@ -118,9 +118,16 @@ class MusicPlaybackService : MediaSessionService() {
                         refreshCustomLayout(player)
                     }
             }
+            if (player.audioSessionId > 0) {
+                appContainer.audioEffectsManager.attachToAudioSession(player.audioSessionId)
+            }
         }
 
         player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                appContainer?.audioEffectsManager?.attachToAudioSession(audioSessionId)
+            }
+
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 refreshCustomLayout(player)
             }
@@ -129,13 +136,19 @@ class MusicPlaybackService : MediaSessionService() {
                 refreshCustomLayout(player)
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                pushWidgetUpdate(player)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 currentSongIdFlow.value = mediaItem?.mediaId?.toLongOrNull()
                 refreshCustomLayout(player)
+                pushWidgetUpdate(player)
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 currentSongIdFlow.value = player.currentMediaItem?.mediaId?.toLongOrNull()
+                pushWidgetUpdate(player)
             }
         })
 
@@ -319,6 +332,77 @@ class MusicPlaybackService : MediaSessionService() {
         )
     }
 
+    private fun pushWidgetUpdate(player: Player) {
+        val meta = player.currentMediaItem?.mediaMetadata
+        com.example.widget.PlaybackWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            title = meta?.title?.toString(),
+            artist = meta?.artist?.toString(),
+            album = meta?.albumTitle?.toString(),
+            isPlaying = player.isPlaying
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        val action = intent?.action ?: return result
+        val session = mediaSession ?: return result
+        val player = session.player
+        val appContainer = (applicationContext as? PersonalMusicApp)?.container
+
+        when (action) {
+            ACTION_WIDGET_PLAY_PAUSE -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.isPlaying) {
+                        player.pause()
+                    } else {
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0L)
+                        } else if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
+                        player.play()
+                    }
+                    pushWidgetUpdate(player)
+                } else if (appContainer != null) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val snapshot = appContainer.settingsRepository.getPlaybackResumeSnapshotOnce() ?: return@launch
+                        val resolved = snapshot.songIds.mapNotNull { id ->
+                            appContainer.musicRepository.getSongWithRelationsById(id)?.takeIf { it.isAvailable }
+                        }
+                        if (resolved.isEmpty()) return@launch
+                        val startIdx = snapshot.currentIndex.coerceIn(0, resolved.lastIndex)
+                        val mediaItems = resolved.map { MediaItemMapper.toMediaItem(it) }
+                        launch(Dispatchers.Main.immediate) {
+                            player.setMediaItems(mediaItems, startIdx, snapshot.positionMs.coerceAtLeast(0L))
+                            player.prepare()
+                            player.play()
+                            pushWidgetUpdate(player)
+                        }
+                    }
+                }
+            }
+            ACTION_WIDGET_NEXT -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                    else player.seekToDefaultPosition(0)
+                    pushWidgetUpdate(player)
+                }
+            }
+            ACTION_WIDGET_PREV -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.currentPosition > 4000L || !player.hasPreviousMediaItem()) {
+                        player.seekTo(0L)
+                    } else {
+                        player.seekToPreviousMediaItem()
+                    }
+                    pushWidgetUpdate(player)
+                }
+            }
+        }
+        return result
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
@@ -336,9 +420,18 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        (applicationContext as? PersonalMusicApp)?.container?.sessionTracker?.flushForLifecycle(
+        val container = (applicationContext as? PersonalMusicApp)?.container
+        container?.sessionTracker?.flushForLifecycle(
             endReason = ListeningSessionEntity.REASON_INTERRUPTED,
             timeoutMs = 450L
+        )
+        container?.audioEffectsManager?.release()
+        com.example.widget.PlaybackWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            title = null,
+            artist = null,
+            album = null,
+            isPlaying = false
         )
         serviceScope.cancel()
         artworkExecutor.shutdownNow()
@@ -372,6 +465,10 @@ class MusicPlaybackService : MediaSessionService() {
         const val CUSTOM_COMMAND_TOGGLE_SHUFFLE = "com.example.action.TOGGLE_SHUFFLE"
         const val CUSTOM_COMMAND_CYCLE_REPEAT = "com.example.action.CYCLE_REPEAT"
         const val CUSTOM_COMMAND_TOGGLE_FAVORITE = "com.example.action.TOGGLE_FAVORITE"
+
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.example.action.WIDGET_PLAY_PAUSE"
+        const val ACTION_WIDGET_NEXT = "com.example.action.WIDGET_NEXT"
+        const val ACTION_WIDGET_PREV = "com.example.action.WIDGET_PREV"
 
         fun buildCustomButtons(
             context: Context,
@@ -511,7 +608,10 @@ private class SessionTrackingPlayer(
         if (currentPosition <= 4000L && hasPreviousMediaItem()) {
             sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_PREVIOUS)
         } else if (currentPosition > 4000L) {
-            sessionTracker.onSeekAway()
+            sessionTracker.onExplicitTrackRestart(
+                isPlayingNow = isPlaying,
+                currentPositionMs = currentPosition
+            )
         }
         super.seekToPrevious()
     }
@@ -520,7 +620,10 @@ private class SessionTrackingPlayer(
         if (currentPosition <= 4000L && hasPreviousMediaItem()) {
             sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_PREVIOUS)
         } else if (currentPosition > 4000L) {
-            sessionTracker.onSeekAway()
+            sessionTracker.onExplicitTrackRestart(
+                isPlayingNow = isPlaying,
+                currentPositionMs = currentPosition
+            )
         }
         super.seekToPreviousMediaItem()
     }

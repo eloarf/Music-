@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import com.example.data.database.entity.ActiveSessionCheckpointEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.ListeningSessionEntity
@@ -193,6 +194,23 @@ interface ListeningDao {
 
     @Query("SELECT * FROM daily_listening_summaries")
     suspend fun getAllDailySummariesOnce(): List<DailyListeningSummaryEntity>
+
+    @Update
+    suspend fun updateSession(session: ListeningSessionEntity)
+
+    @Query("DELETE FROM listening_sessions WHERE id IN (:ids)")
+    suspend fun deleteSessionsByIds(ids: List<Long>)
+
+    @Transaction
+    suspend fun applyMergedSessionChains(
+        updatedSessions: List<ListeningSessionEntity>,
+        idsToDelete: List<Long>
+    ) {
+        updatedSessions.forEach { updateSession(it) }
+        idsToDelete.chunked(500).forEach { chunk ->
+            deleteSessionsByIds(chunk)
+        }
+    }
 
     @Query("DELETE FROM listening_sessions")
     suspend fun clearAllSessions()

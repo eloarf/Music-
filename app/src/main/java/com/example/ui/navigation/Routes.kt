@@ -55,3 +55,9 @@ object DiscoveryRoute
 
 @Serializable
 object DuplicatesRoute
+
+@Serializable
+object SearchRoute
+
+@Serializable
+object EqualizerRoute

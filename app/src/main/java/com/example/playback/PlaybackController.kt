@@ -29,7 +29,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @Immutable
 data class PlaybackSourceContext(
@@ -202,6 +201,14 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             sessionTracker.onPlayingStateChanged(isPlaying)
             _uiState.update { it.copy(isPlaying = isPlaying) }
+            val current = _uiState.value.currentSong
+            com.example.widget.PlaybackWidgetProvider.updateAllWidgets(
+                context = context,
+                title = current?.title,
+                artist = current?.artist,
+                album = current?.album,
+                isPlaying = isPlaying
+            )
             if (isPlaying) {
                 startProgressLoop()
             } else {
@@ -384,6 +391,7 @@ class PlaybackController(
             sourcePlaylistId = resolvedCtx.sourcePlaylistId
         )
 
+        controller.volume = 1.0f
         controller.setMediaItems(mediaItems, safeStartIndex, clampedStartPos)
         controller.prepare()
         controller.play()
@@ -404,6 +412,27 @@ class PlaybackController(
                 errorMessage = null
             )
         }
+        com.example.widget.PlaybackWidgetProvider.updateAllWidgets(
+            context = context,
+            title = startSong.title,
+            artist = startSong.artist,
+            album = startSong.album,
+            isPlaying = true
+        )
+    }
+
+    fun loadSavedQueue(songs: List<Song>, startIndex: Int, name: String) {
+        val label = "SAVED:$name"
+        playSongs(
+            songs = songs,
+            startIndex = startIndex,
+            source = label,
+            sourceContext = PlaybackSourceContext(
+                displayLabel = label,
+                sourceType = ListeningSessionEntity.SOURCE_QUEUE,
+                sourcePlaylistId = null
+            )
+        )
     }
 
     fun resumeFromSnapshot(snapshot: PlaybackResumeSnapshot) {
@@ -534,7 +563,16 @@ class PlaybackController(
         if (index !in activeEntries.indices) return
         val currentIdx = controller.currentMediaItemIndex
         if (index == currentIdx) {
-            sessionTracker.onSeekAway()
+            val entry = activeEntries.getOrNull(index)
+            val ctx = entry?.sourceContext ?: currentSourceContext
+            sessionTracker.onExplicitTrackRestart(
+                isPlayingNow = true,
+                song = entry?.song,
+                source = ctx.displayLabel,
+                sourceType = ctx.sourceType,
+                sourcePlaylistId = ctx.sourcePlaylistId,
+                currentPositionMs = controller.currentPosition.coerceAtLeast(0L)
+            )
         } else {
             val reason = if (index < currentIdx) {
                 ListeningSessionEntity.REASON_SKIPPED_PREVIOUS
@@ -565,7 +603,20 @@ class PlaybackController(
         if (controller.isPlaying) {
             controller.pause()
         } else {
-            if (controller.playbackState == Player.STATE_IDLE && activeEntries.isNotEmpty()) {
+            controller.volume = 1.0f
+            if (controller.playbackState == Player.STATE_ENDED && activeEntries.isNotEmpty()) {
+                val entry = activeEntries.getOrNull(controller.currentMediaItemIndex)
+                val ctx = entry?.sourceContext ?: currentSourceContext
+                sessionTracker.onExplicitTrackRestart(
+                    isPlayingNow = true,
+                    song = entry?.song ?: _uiState.value.currentSong,
+                    source = ctx.displayLabel,
+                    sourceType = ctx.sourceType,
+                    sourcePlaylistId = ctx.sourcePlaylistId,
+                    currentPositionMs = 0L
+                )
+                controller.seekTo(0L)
+            } else if (controller.playbackState == Player.STATE_IDLE && activeEntries.isNotEmpty()) {
                 controller.prepare()
             }
             controller.play()
@@ -577,12 +628,17 @@ class PlaybackController(
         val prevPos = controller.currentPosition.coerceAtLeast(0L)
         val clamped = positionMs.coerceAtLeast(0L)
         val delta = clamped - prevPos
-        if (delta != 0L) {
-            sessionTracker.recordSeek(delta)
-        }
-        if (abs(delta) >= 10_000L) {
-            sessionTracker.onSeekAway()
-        }
+        val entry = activeEntries.getOrNull(controller.currentMediaItemIndex)
+        val ctx = entry?.sourceContext ?: currentSourceContext
+        sessionTracker.onSeekWithinTrack(
+            deltaMs = delta,
+            targetPositionMs = clamped,
+            isPlayingNow = controller.isPlaying,
+            song = entry?.song ?: _uiState.value.currentSong,
+            source = ctx.displayLabel,
+            sourceType = ctx.sourceType,
+            sourcePlaylistId = ctx.sourcePlaylistId
+        )
         controller.seekTo(clamped)
         _progressFlow.value = _progressFlow.value.copy(positionMs = clamped)
     }
@@ -599,11 +655,18 @@ class PlaybackController(
 
     fun skipPrevious() {
         val controller = mediaController ?: return
-        if (controller.currentPosition > 4000L || !controller.hasPreviousMediaItem()) {
-            if (controller.currentPosition > 4000L) {
-                sessionTracker.recordSeek(-controller.currentPosition)
-                sessionTracker.onSeekAway()
-            }
+        val currentPos = controller.currentPosition.coerceAtLeast(0L)
+        if (currentPos > 4000L || !controller.hasPreviousMediaItem()) {
+            val entry = activeEntries.getOrNull(controller.currentMediaItemIndex)
+            val ctx = entry?.sourceContext ?: currentSourceContext
+            sessionTracker.onExplicitTrackRestart(
+                isPlayingNow = controller.isPlaying,
+                song = entry?.song ?: _uiState.value.currentSong,
+                source = ctx.displayLabel,
+                sourceType = ctx.sourceType,
+                sourcePlaylistId = ctx.sourcePlaylistId,
+                currentPositionMs = currentPos
+            )
             controller.seekTo(0L)
         } else {
             sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_PREVIOUS)
@@ -638,6 +701,7 @@ class PlaybackController(
 
     fun startSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
+        mediaController?.volume = 1.0f
         if (minutes <= 0) {
             _uiState.update { it.copy(sleepTimerRemainingMs = null) }
             return
@@ -648,17 +712,22 @@ class PlaybackController(
                 val remaining = endTime - System.currentTimeMillis()
                 if (remaining <= 0L) {
                     mediaController?.pause()
+                    mediaController?.volume = 1.0f
                     _uiState.update { it.copy(sleepTimerRemainingMs = null) }
                     break
                 }
+                val fadeEnabled = settingsRepository.getSettingsOnce().sleepTimerFadeOutEnabled
+                val targetVol = computeSleepTimerFadeVolume(remaining, fadeEnabled)
+                mediaController?.volume = targetVol
                 _uiState.update { it.copy(sleepTimerRemainingMs = remaining) }
-                delay(1000L)
+                delay(if (fadeEnabled && remaining <= SLEEP_TIMER_FADE_WINDOW_MS) 250L else 1000L)
             }
         }
     }
 
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
+        mediaController?.volume = 1.0f
         _uiState.update { it.copy(sleepTimerRemainingMs = null) }
     }
 
@@ -667,7 +736,9 @@ class PlaybackController(
     }
 
     fun stopPlayback() {
+        sleepTimerJob?.cancel()
         sessionTracker.onStopPlayback()
+        mediaController?.volume = 1.0f
         mediaController?.stop()
         mediaController?.clearMediaItems()
         activeEntries.clear()
@@ -675,6 +746,13 @@ class PlaybackController(
         scope.launch {
             settingsRepository.clearPlaybackResumeSnapshot()
         }
+        com.example.widget.PlaybackWidgetProvider.updateAllWidgets(
+            context = context,
+            title = null,
+            artist = null,
+            album = null,
+            isPlaying = false
+        )
         _progressFlow.value = PlaybackProgress()
         _uiState.update {
             it.copy(
@@ -682,7 +760,8 @@ class PlaybackController(
                 queue = emptyList(),
                 currentIndex = -1,
                 isPlaying = false,
-                durationMs = 0L
+                durationMs = 0L,
+                sleepTimerRemainingMs = null
             )
         }
     }
@@ -806,5 +885,20 @@ class PlaybackController(
     private fun stopProgressLoop() {
         progressJob?.cancel()
         progressJob = null
+    }
+
+    companion object {
+        const val SLEEP_TIMER_FADE_WINDOW_MS = 5_000L
+
+        fun computeSleepTimerFadeVolume(
+            remainingMs: Long,
+            fadeEnabled: Boolean,
+            fadeWindowMs: Long = SLEEP_TIMER_FADE_WINDOW_MS
+        ): Float {
+            if (!fadeEnabled || remainingMs > fadeWindowMs) return 1.0f
+            if (remainingMs <= 0L) return 0.05f
+            val fraction = (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0f, 1f)
+            return (0.05f + 0.95f * fraction).coerceIn(0.05f, 1.0f)
+        }
     }
 }

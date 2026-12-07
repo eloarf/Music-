@@ -102,6 +102,7 @@ data class Song(
     val metadataEditedByUser: Boolean = false,
     val rating: Int = 0,
     val isFavorite: Boolean = false,
+    val folderPath: String = "",
     val tags: List<TagEntity> = emptyList(),
     val genres: List<GenreEntity> = emptyList()
 )
@@ -132,6 +133,7 @@ fun SongEntity.toDomain(
     metadataEditedByUser = metadataEditedByUser,
     rating = rating,
     isFavorite = isFavorite,
+    folderPath = folderPath,
     tags = tags,
     genres = genres
 )
@@ -202,7 +204,16 @@ data class UserSettings(
     val homeLayoutDensity: HomeLayoutDensity = HomeLayoutDensity.SPACIOUS,
     val homePlaylistCardCount: Int = 8,
     val homeGlanceMetrics: Set<String> = GlanceStatMetric.DEFAULT_NAMES,
-    val hasSeenQueueGestureHint: Boolean = false
+    val hasSeenQueueGestureHint: Boolean = false,
+    val excludedFolderPaths: Set<String> = emptySet(),
+    val ignoreNomediaFolders: Boolean = true,
+    val recentSearchQueries: List<String> = emptyList(),
+    val eqEnabled: Boolean = false,
+    val eqPresetName: String = "Flat",
+    val eqBandLevelsMb: List<Int> = emptyList(),
+    val bassBoostStrength: Int = 0,
+    val loudnessGainMb: Int = 0,
+    val sleepTimerFadeOutEnabled: Boolean = true
 )
 
 @Immutable

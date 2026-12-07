@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.analytics.LegacyHistoryRepairPreview
 import com.example.backup.BackupPreview
 import com.example.backup.LibraryMaintenanceWorker
 import com.example.backup.RestoreMode
@@ -32,6 +33,7 @@ data class SettingsUiState(
     val allGenres: List<GenreEntity> = emptyList(),
     val genreUsageCounts: Map<Long, Int> = emptyMap(),
     val pendingBackupPreview: BackupPreview? = null,
+    val pendingHistoryRepairPreview: LegacyHistoryRepairPreview? = null,
     val statusMessage: String? = null
 )
 
@@ -39,6 +41,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
     private val pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
+    private val pendingHistoryRepairPreview = MutableStateFlow<LegacyHistoryRepairPreview?>(null)
     private var pendingBackupUri: Uri? = null
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -49,6 +52,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.genreRepository.allGenres,
         container.genreRepository.allSongGenres,
         pendingBackupPreview,
+        pendingHistoryRepairPreview,
         statusMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -63,7 +67,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         @Suppress("UNCHECKED_CAST")
         val songGenres = values[5] as List<com.example.data.database.entity.SongGenreCrossRef>
         val preview = values[6] as BackupPreview?
-        val msg = values[7] as String?
+        val repairPreview = values[7] as LegacyHistoryRepairPreview?
+        val msg = values[8] as String?
 
         val counts = songGenres.groupingBy { it.genreId }.eachCount()
 
@@ -75,6 +80,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             allGenres = genres,
             genreUsageCounts = counts,
             pendingBackupPreview = preview,
+            pendingHistoryRepairPreview = repairPreview,
             statusMessage = msg
         )
     }.flowOn(Dispatchers.Default).stateIn(
@@ -262,6 +268,82 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun runMaintenanceNow(context: android.content.Context) {
         LibraryMaintenanceWorker.runOnceNow(context)
         statusMessage.value = "Background library & summary maintenance scheduled."
+    }
+
+    fun inspectLegacyHistoryRepair() {
+        viewModelScope.launch {
+            runCatching {
+                val settings = container.settingsRepository.getSettingsOnce()
+                container.analyticsRepository.previewLegacySeekSplitRepair(settings.qualifiedPlayMinSeconds)
+            }.onSuccess { preview ->
+                if (preview.splitChainsFound == 0) {
+                    statusMessage.value = "Listening history is already clean — no scrub-split sessions found."
+                } else {
+                    pendingHistoryRepairPreview.value = preview
+                }
+            }.onFailure { err ->
+                statusMessage.value = "Could not inspect listening history: ${err.message}"
+            }
+        }
+    }
+
+    fun confirmLegacyHistoryRepair() {
+        pendingHistoryRepairPreview.value = null
+        viewModelScope.launch {
+            runCatching {
+                val settings = container.settingsRepository.getSettingsOnce()
+                container.analyticsRepository.repairLegacySeekSplitHistory(
+                    qualifiedPlayMinSeconds = settings.qualifiedPlayMinSeconds,
+                    createSafetyBackup = { container.backupManager.createPreRepairSafetyBackup() }
+                )
+            }.onSuccess { res ->
+                if (res.chainsMerged == 0) {
+                    statusMessage.value = "Listening history is already clean — no changes needed."
+                } else {
+                    val backupName = res.backupFilePath?.substringAfterLast('/') ?: "local safety backup"
+                    statusMessage.value =
+                        "Merged ${res.chainsMerged} split plays (${res.totalSessionsBefore} → ${res.totalSessionsAfter} sessions). Safety backup saved: $backupName."
+                }
+            }.onFailure { err ->
+                statusMessage.value = "History repair aborted (safety backup required): ${err.message}"
+            }
+        }
+    }
+
+    fun cancelLegacyHistoryRepair() {
+        pendingHistoryRepairPreview.value = null
+    }
+
+    fun addExcludedFolderPath(path: String) {
+        val clean = com.example.data.scanner.FolderPathResolver.normalizeFolderPath(path)
+        if (clean.isBlank()) {
+            statusMessage.value = "Enter a valid relative folder path (e.g. Recordings/Voice)."
+            return
+        }
+        viewModelScope.launch {
+            container.settingsRepository.addExcludedFolderPath(clean)
+            statusMessage.value = "Added excluded folder '$clean'. Tap Rescan Library to apply."
+        }
+    }
+
+    fun removeExcludedFolderPath(path: String) {
+        viewModelScope.launch {
+            container.settingsRepository.removeExcludedFolderPath(path)
+            statusMessage.value = "Removed '$path' from exclusions. Tap Rescan Library to include its tracks."
+        }
+    }
+
+    fun rescanLibraryNow() {
+        viewModelScope.launch {
+            runCatching {
+                val minSec = container.settingsRepository.getSettingsOnce().minScanDurationSec
+                container.scanner.scanMediaStore(minSec)
+            }.onSuccess { res ->
+                statusMessage.value = "Rescan complete: ${res.totalAvailableCount} available tracks (${res.addedCount} added)."
+            }.onFailure { err ->
+                statusMessage.value = "Rescan failed: ${err.message}"
+            }
+        }
     }
 
     fun clearStatusMessage() { statusMessage.value = null }

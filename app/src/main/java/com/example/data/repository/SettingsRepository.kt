@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -29,6 +31,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 class SettingsRepository(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val settingsMutex = Mutex()
 
     private object Keys {
         val ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
@@ -53,6 +56,15 @@ class SettingsRepository(private val context: Context) {
         val HOME_GLANCE_METRICS = stringSetPreferencesKey("home_glance_metrics")
         val HAS_SEEN_QUEUE_GESTURE_HINT = booleanPreferencesKey("has_seen_queue_gesture_hint")
         val PLAYBACK_RESUME_SNAPSHOT_JSON = stringPreferencesKey("playback_resume_snapshot_json")
+        val EXCLUDED_FOLDER_PATHS = stringSetPreferencesKey("excluded_folder_paths")
+        val IGNORE_NOMEDIA_FOLDERS = booleanPreferencesKey("ignore_nomedia_folders")
+        val RECENT_SEARCH_QUERIES_JSON = stringPreferencesKey("recent_search_queries_json")
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_PRESET_NAME = stringPreferencesKey("eq_preset_name")
+        val EQ_BAND_LEVELS_JSON = stringPreferencesKey("eq_band_levels_json")
+        val BASS_BOOST_STRENGTH = intPreferencesKey("bass_boost_strength")
+        val LOUDNESS_GAIN_MB = intPreferencesKey("loudness_gain_mb")
+        val SLEEP_TIMER_FADE_OUT = booleanPreferencesKey("sleep_timer_fade_out")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -94,7 +106,20 @@ class SettingsRepository(private val context: Context) {
             homeLayoutDensity = density,
             homePlaylistCardCount = (prefs[Keys.HOME_PLAYLIST_CARD_COUNT] ?: 8).coerceIn(3, 20),
             homeGlanceMetrics = glanceMetrics,
-            hasSeenQueueGestureHint = prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] ?: false
+            hasSeenQueueGestureHint = prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] ?: false,
+            excludedFolderPaths = prefs[Keys.EXCLUDED_FOLDER_PATHS] ?: emptySet(),
+            ignoreNomediaFolders = prefs[Keys.IGNORE_NOMEDIA_FOLDERS] ?: true,
+            recentSearchQueries = prefs[Keys.RECENT_SEARCH_QUERIES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
+            } ?: emptyList(),
+            eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
+            eqPresetName = prefs[Keys.EQ_PRESET_NAME] ?: "Flat",
+            eqBandLevelsMb = prefs[Keys.EQ_BAND_LEVELS_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<Int>>(raw) }.getOrNull()
+            } ?: emptyList(),
+            bassBoostStrength = (prefs[Keys.BASS_BOOST_STRENGTH] ?: 0).coerceIn(0, 1000),
+            loudnessGainMb = (prefs[Keys.LOUDNESS_GAIN_MB] ?: 0).coerceIn(0, 1500),
+            sleepTimerFadeOutEnabled = prefs[Keys.SLEEP_TIMER_FADE_OUT] ?: true
         )
     }
 
@@ -126,6 +151,38 @@ class SettingsRepository(private val context: Context) {
             val current = prefs[Keys.SAF_FOLDER_URIS] ?: emptySet()
             prefs[Keys.SAF_FOLDER_URIS] = current + treeUri
         }
+    }
+
+    suspend fun addExcludedFolderPath(folderPath: String) {
+        val normalized = com.example.data.scanner.FolderPathResolver.normalizeFolderPath(folderPath)
+        if (normalized.isBlank()) return
+        updateSettings { it.copy(excludedFolderPaths = it.excludedFolderPaths + normalized) }
+    }
+
+    suspend fun removeExcludedFolderPath(folderPath: String) {
+        val normalized = com.example.data.scanner.FolderPathResolver.normalizeFolderPath(folderPath)
+        updateSettings {
+            it.copy(
+                excludedFolderPaths = it.excludedFolderPaths.filterNot { existing ->
+                    existing.equals(normalized, ignoreCase = true)
+                }.toSet()
+            )
+        }
+    }
+
+    suspend fun recordRecentSearchQuery(rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.length < 2) return
+        updateSettings { settings ->
+            val updated = (listOf(trimmed) + settings.recentSearchQueries.filterNot {
+                it.equals(trimmed, ignoreCase = true)
+            }).take(10)
+            settings.copy(recentSearchQueries = updated)
+        }
+    }
+
+    suspend fun clearRecentSearchQueries() {
+        updateSettings { it.copy(recentSearchQueries = emptyList()) }
     }
 
     suspend fun saveCustomTheme(theme: AppThemeConfig, selectImmediately: Boolean = true) {
@@ -162,33 +219,44 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateSettings(transform: (UserSettings) -> UserSettings) {
-        val current = getSettingsOnce()
-        val next = transform(current)
-        context.dataStore.edit { prefs ->
-            prefs[Keys.ACTIVE_THEME_ID] = next.activeThemeId
-            prefs[Keys.SHUFFLE_ENABLED] = next.shuffleEnabled
-            prefs[Keys.REPEAT_MODE] = next.repeatMode.name
-            prefs[Keys.PLAYBACK_SPEED] = next.playbackSpeed
-            prefs[Keys.PAUSE_ON_FOCUS_LOSS] = next.pauseOnAudioFocusLoss
-            prefs[Keys.GAPLESS_PLAYBACK] = next.gaplessPlayback
-            prefs[Keys.MIN_SCAN_DURATION_SEC] = next.minScanDurationSec
-            prefs[Keys.AUTO_SCAN_ON_LAUNCH] = next.autoScanOnLaunch
-            prefs[Keys.SHOW_UNAVAILABLE_TRACKS] = next.showUnavailableTracks
-            prefs[Keys.QUALIFIED_PLAY_MIN_SEC] = next.qualifiedPlayMinSeconds
-            prefs[Keys.TRACK_HISTORY] = next.trackListeningHistory
-            prefs[Keys.SAF_FOLDER_URIS] = next.safFolderUris
-            if (next.nowPlayingStyleOverride == null) {
-                prefs.remove(Keys.NOW_PLAYING_STYLE_OVERRIDE)
-            } else {
-                prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE] = next.nowPlayingStyleOverride.name
+        settingsMutex.withLock {
+            val current = getSettingsOnce()
+            val next = transform(current)
+            context.dataStore.edit { prefs ->
+                prefs[Keys.ACTIVE_THEME_ID] = next.activeThemeId
+                prefs[Keys.SHUFFLE_ENABLED] = next.shuffleEnabled
+                prefs[Keys.REPEAT_MODE] = next.repeatMode.name
+                prefs[Keys.PLAYBACK_SPEED] = next.playbackSpeed
+                prefs[Keys.PAUSE_ON_FOCUS_LOSS] = next.pauseOnAudioFocusLoss
+                prefs[Keys.GAPLESS_PLAYBACK] = next.gaplessPlayback
+                prefs[Keys.MIN_SCAN_DURATION_SEC] = next.minScanDurationSec
+                prefs[Keys.AUTO_SCAN_ON_LAUNCH] = next.autoScanOnLaunch
+                prefs[Keys.SHOW_UNAVAILABLE_TRACKS] = next.showUnavailableTracks
+                prefs[Keys.QUALIFIED_PLAY_MIN_SEC] = next.qualifiedPlayMinSeconds
+                prefs[Keys.TRACK_HISTORY] = next.trackListeningHistory
+                prefs[Keys.SAF_FOLDER_URIS] = next.safFolderUris
+                if (next.nowPlayingStyleOverride == null) {
+                    prefs.remove(Keys.NOW_PLAYING_STYLE_OVERRIDE)
+                } else {
+                    prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE] = next.nowPlayingStyleOverride.name
+                }
+                prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] = next.nowPlayingArtworkBackground
+                prefs[Keys.HOME_SECTIONS_ORDER] = next.homeSectionsOrder.joinToString(",")
+                prefs[Keys.HIDDEN_HOME_SECTIONS] = next.hiddenHomeSections
+                prefs[Keys.HOME_LAYOUT_DENSITY] = next.homeLayoutDensity.name
+                prefs[Keys.HOME_PLAYLIST_CARD_COUNT] = next.homePlaylistCardCount.coerceIn(3, 20)
+                prefs[Keys.HOME_GLANCE_METRICS] = next.homeGlanceMetrics
+                prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] = next.hasSeenQueueGestureHint
+                prefs[Keys.EXCLUDED_FOLDER_PATHS] = next.excludedFolderPaths
+                prefs[Keys.IGNORE_NOMEDIA_FOLDERS] = next.ignoreNomediaFolders
+                prefs[Keys.RECENT_SEARCH_QUERIES_JSON] = json.encodeToString(next.recentSearchQueries.take(10))
+                prefs[Keys.EQ_ENABLED] = next.eqEnabled
+                prefs[Keys.EQ_PRESET_NAME] = next.eqPresetName
+                prefs[Keys.EQ_BAND_LEVELS_JSON] = json.encodeToString(next.eqBandLevelsMb)
+                prefs[Keys.BASS_BOOST_STRENGTH] = next.bassBoostStrength.coerceIn(0, 1000)
+                prefs[Keys.LOUDNESS_GAIN_MB] = next.loudnessGainMb.coerceIn(0, 1500)
+                prefs[Keys.SLEEP_TIMER_FADE_OUT] = next.sleepTimerFadeOutEnabled
             }
-            prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] = next.nowPlayingArtworkBackground
-            prefs[Keys.HOME_SECTIONS_ORDER] = next.homeSectionsOrder.joinToString(",")
-            prefs[Keys.HIDDEN_HOME_SECTIONS] = next.hiddenHomeSections
-            prefs[Keys.HOME_LAYOUT_DENSITY] = next.homeLayoutDensity.name
-            prefs[Keys.HOME_PLAYLIST_CARD_COUNT] = next.homePlaylistCardCount.coerceIn(3, 20)
-            prefs[Keys.HOME_GLANCE_METRICS] = next.homeGlanceMetrics
-            prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] = next.hasSeenQueueGestureHint
         }
     }
 

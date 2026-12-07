@@ -5,6 +5,7 @@ import com.example.core.FormatUtils
 import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.PlaylistDao
+import com.example.data.database.dao.SavedQueueDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
 import com.example.data.database.entity.ActiveSessionCheckpointEntity
@@ -12,6 +13,7 @@ import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
+import com.example.data.database.entity.SavedQueueEntity
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongTagEntity
 import com.example.data.database.entity.TagEntity
@@ -75,6 +77,10 @@ class MusicRepository(private val songDao: SongDao) {
 
     suspend fun deleteSongFromLibrary(id: Long) {
         songDao.deleteSongById(id)
+    }
+
+    suspend fun deleteSongsFromLibrary(ids: List<Long>) {
+        ids.distinct().forEach { id -> songDao.deleteSongById(id) }
     }
 
     suspend fun markSongAvailability(id: Long, isAvailable: Boolean) {
@@ -287,6 +293,20 @@ class PlaylistRepository(
         playlistDao.touchPlaylist(playlistId)
     }
 
+    suspend fun addSongsToPlaylist(playlistId: Long, songIds: List<Long>) {
+        var nextPos = playlistDao.getMaxPosition(playlistId) + 1
+        songIds.distinct().forEach { songId ->
+            playlistDao.insertPlaylistSong(
+                PlaylistSongEntity(
+                    playlistId = playlistId,
+                    songId = songId,
+                    position = nextPos++
+                )
+            )
+        }
+        playlistDao.touchPlaylist(playlistId)
+    }
+
     suspend fun removeSongFromPlaylist(playlistId: Long, songId: Long) {
         playlistDao.removeSongFromPlaylist(playlistId, songId)
         playlistDao.touchPlaylist(playlistId)
@@ -365,6 +385,15 @@ class TagRepository(private val tagDao: TagDao) {
             tagDao.attachTagToSong(SongTagEntity(songId = songId, tagId = tag.id))
             return true
         }
+    }
+
+    suspend fun applyTagToSongs(songIds: List<Long>, rawTagName: String): TagEntity? {
+        if (songIds.isEmpty() || rawTagName.isBlank()) return null
+        val tag = createOrGetTag(rawTagName)
+        songIds.distinct().forEach { songId ->
+            tagDao.attachTagToSong(SongTagEntity(songId = songId, tagId = tag.id))
+        }
+        return tag
     }
 
     suspend fun deleteTag(tagId: Long) {
@@ -804,8 +833,59 @@ class AnalyticsRepository(
         )
     }
 
+    suspend fun previewLegacySeekSplitRepair(
+        qualifiedPlayMinSeconds: Int
+    ): com.example.analytics.LegacyHistoryRepairPreview {
+        val sessions = listeningDao.getAllSessionsOnce()
+        val durations = songDao.getAllSongsOnce().associate { it.id to it.durationMs }
+        return com.example.analytics.LegacyHistoryRepairEngine.planRepair(
+            sessions = sessions,
+            songDurationsById = durations,
+            qualifiedPlayMinSeconds = qualifiedPlayMinSeconds
+        ).preview
+    }
+
+    suspend fun repairLegacySeekSplitHistory(
+        qualifiedPlayMinSeconds: Int,
+        createSafetyBackup: suspend () -> java.io.File
+    ): com.example.analytics.LegacyHistoryRepairResult {
+        val sessions = listeningDao.getAllSessionsOnce()
+        val durations = songDao.getAllSongsOnce().associate { it.id to it.durationMs }
+        val plan = com.example.analytics.LegacyHistoryRepairEngine.planRepair(
+            sessions = sessions,
+            songDurationsById = durations,
+            qualifiedPlayMinSeconds = qualifiedPlayMinSeconds
+        )
+        if (plan.preview.splitChainsFound == 0) {
+            return com.example.analytics.LegacyHistoryRepairResult(
+                chainsMerged = 0,
+                sessionsDeleted = 0,
+                totalSessionsBefore = plan.preview.totalSessionsBefore,
+                totalSessionsAfter = plan.preview.totalSessionsAfter,
+                backupFilePath = null
+            )
+        }
+        val backupFile = createSafetyBackup()
+        check(backupFile.exists() && backupFile.length() > 0L) {
+            "Pre-repair safety backup verification failed."
+        }
+        listeningDao.applyMergedSessionChains(
+            updatedSessions = plan.updatedHeads,
+            idsToDelete = plan.deleteIds
+        )
+        recomputeAllDailySummaries()
+        return com.example.analytics.LegacyHistoryRepairResult(
+            chainsMerged = plan.preview.splitChainsFound,
+            sessionsDeleted = plan.deleteIds.size,
+            totalSessionsBefore = plan.preview.totalSessionsBefore,
+            totalSessionsAfter = plan.preview.totalSessionsAfter,
+            backupFilePath = backupFile.absolutePath
+        )
+    }
+
     suspend fun recomputeAllDailySummaries() {
         val all = listeningDao.getAllSessionsOnce()
+        listeningDao.clearAllDailySummaries()
         val dates = all.map { com.example.analytics.AnalyticsTimeUtils.resolvedLocalDayKey(it) }.toSet()
         dates.forEach { recomputeDailySummaryForDate(it) }
     }
@@ -837,5 +917,59 @@ class AnalyticsRepository(
         } catch (_: Exception) {
             null
         }
+    }
+}
+
+class SavedQueueRepository(
+    private val savedQueueDao: SavedQueueDao,
+    private val songDao: SongDao
+) {
+    fun observeAllSavedQueues(): Flow<List<SavedQueueEntity>> =
+        savedQueueDao.observeAllQueues()
+
+    suspend fun getAllSavedQueuesOnce(): List<SavedQueueEntity> =
+        savedQueueDao.getAllQueuesOnce()
+
+    suspend fun saveQueue(
+        name: String,
+        songs: List<Song>,
+        currentIndex: Int,
+        sourceLabel: String
+    ): Long {
+        val cleanName = name.trim().ifEmpty { "Queue ${System.currentTimeMillis() % 10000}" }
+        val ids = songs.map { it.id }
+        val csv = ids.joinToString(",")
+        val now = System.currentTimeMillis()
+        return savedQueueDao.insertQueue(
+            SavedQueueEntity(
+                name = cleanName,
+                songIdsCsv = csv,
+                currentIndex = currentIndex.coerceIn(0, (ids.size - 1).coerceAtLeast(0)),
+                sourceLabel = sourceLabel.ifBlank { "SAVED_QUEUE" },
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+    }
+
+    suspend fun resolveSongsForSavedQueue(entity: SavedQueueEntity): Pair<List<Song>, Int> {
+        val allSongsById = songDao.getAllSongsWithRelationsOnce()
+            .associate { rel -> rel.song.id to rel.song.toDomain(rel.tags, rel.genres) }
+        val ids = entity.songIdsCsv.split(',')
+            .mapNotNull { it.trim().toLongOrNull() }
+        val resolved = ids.mapNotNull { id -> allSongsById[id]?.takeIf { it.isAvailable } }
+        val safeIdx = entity.currentIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+        return resolved to safeIdx
+    }
+
+    suspend fun renameSavedQueue(id: Long, newName: String) {
+        val existing = savedQueueDao.getAllQueuesOnce().firstOrNull { it.id == id } ?: return
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        savedQueueDao.updateQueue(existing.copy(name = clean, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteSavedQueue(id: Long) {
+        savedQueueDao.deleteQueueById(id)
     }
 }

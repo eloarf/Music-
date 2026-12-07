@@ -39,9 +39,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -70,6 +73,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -106,6 +110,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.example.core.FormatUtils
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.SavedQueueEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.RepeatModePref
@@ -163,7 +168,13 @@ fun NowPlayingScreen(
     allAvailableSongs: List<Song> = emptyList(),
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onClearUpcomingQueue: () -> Unit = {},
-    onAddSongsToQueue: (List<Song>) -> Unit = {}
+    onAddSongsToQueue: (List<Song>) -> Unit = {},
+    savedQueues: List<SavedQueueEntity> = emptyList(),
+    onSaveCurrentQueue: (String) -> Unit = {},
+    onLoadSavedQueue: (SavedQueueEntity) -> Unit = {},
+    onAppendSavedQueue: (SavedQueueEntity) -> Unit = {},
+    onDeleteSavedQueue: (Long) -> Unit = {},
+    onOpenEqualizer: () -> Unit = {}
 ) {
     val baseTokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
@@ -219,6 +230,9 @@ fun NowPlayingScreen(
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAddToQueueDialog by remember { mutableStateOf(false) }
+    var showSaveQueueDialog by remember { mutableStateOf(false) }
+    var saveQueueNameInput by remember { mutableStateOf("") }
+    var showSavedQueuesSection by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
@@ -330,6 +344,16 @@ fun NowPlayingScreen(
                         )
                     }
                     Row {
+                        IconButton(
+                            onClick = onOpenEqualizer,
+                            modifier = Modifier.testTag("now_playing_equalizer_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Open Equalizer",
+                                tint = tokens.onBackground
+                            )
+                        }
                         IconButton(
                             onClick = { onToggleArtworkBackground(!artworkBackgroundEnabled) },
                             modifier = Modifier.testTag("now_playing_artwork_bg_btn")
@@ -806,6 +830,21 @@ fun NowPlayingScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (playbackState.queue.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    saveQueueNameInput = ""
+                                    showSaveQueueDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = tokens.pillShape,
+                                modifier = Modifier.testTag("queue_save_btn")
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Save")
+                            }
+                        }
                         if (allAvailableSongs.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = { showAddToQueueDialog = true },
@@ -830,10 +869,103 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+
+                // Saved Queues quick toggle bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showSavedQueuesSection = !showSavedQueuesSection }
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .testTag("queue_saved_toggle_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Saved Queues (${savedQueues.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.primary
+                    )
+                    Text(
+                        text = if (showSavedQueuesSection) "Hide" else "Browse",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.mutedText
+                    )
+                }
+
+                if (showSavedQueuesSection) {
+                    if (savedQueues.isEmpty()) {
+                        Text(
+                            text = "No saved queues yet. Tap Save to store this queue offline.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            itemsIndexed(
+                                items = savedQueues,
+                                key = { _, sq -> "saved_q_${sq.id}" }
+                            ) { _, savedQueue ->
+                                val trackCount = remember(savedQueue.songIdsCsv) {
+                                    savedQueue.songIdsCsv.split(',').count { it.isNotBlank() }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = savedQueue.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$trackCount tracks · ${savedQueue.sourceLabel}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            onLoadSavedQueue(savedQueue)
+                                            showSavedQueuesSection = false
+                                        },
+                                        modifier = Modifier.testTag("saved_queue_load_${savedQueue.id}")
+                                    ) { Text("Load") }
+                                    TextButton(
+                                        onClick = { onAppendSavedQueue(savedQueue) },
+                                        modifier = Modifier.testTag("saved_queue_append_${savedQueue.id}")
+                                    ) { Text("+Queue") }
+                                    IconButton(
+                                        onClick = { onDeleteSavedQueue(savedQueue.id) },
+                                        modifier = Modifier.testTag("saved_queue_delete_${savedQueue.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete saved queue ${savedQueue.name}",
+                                            tint = tokens.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider(modifier = Modifier.padding(bottom = 4.dp))
                 LazyColumn(
                     state = queueListState,
-                    modifier = Modifier.height(360.dp)
+                    modifier = Modifier.height(340.dp)
                 ) {
                     itemsIndexed(
                         items = playbackState.queue,
@@ -893,6 +1025,38 @@ fun NowPlayingScreen(
                 }
             }
         }
+    }
+
+    if (showSaveQueueDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveQueueDialog = false },
+            title = { Text("Save Current Queue") },
+            text = {
+                OutlinedTextField(
+                    value = saveQueueNameInput,
+                    onValueChange = { saveQueueNameInput = it },
+                    label = { Text("Queue Name") },
+                    placeholder = { Text("e.g. Late Night Walk") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_queue_name_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveCurrentQueue(saveQueueNameInput.ifBlank { "Saved Queue" })
+                        showSaveQueueDialog = false
+                        showSavedQueuesSection = true
+                    },
+                    modifier = Modifier.testTag("confirm_save_queue_btn")
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveQueueDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showAddToQueueDialog) {

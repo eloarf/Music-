@@ -11,6 +11,7 @@ import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
+import com.example.data.database.entity.SavedQueueEntity
 import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.database.entity.SongTagEntity
@@ -23,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 @Serializable
 data class SongMetadataOverrideBackup(
@@ -55,6 +57,7 @@ data class PersonalMusicBackup(
     val journalEntries: List<JournalEntryEntity> = emptyList(),
     val listeningSessions: List<ListeningSessionEntity> = emptyList(),
     val dailySummaries: List<DailyListeningSummaryEntity> = emptyList(),
+    val savedQueues: List<SavedQueueEntity> = emptyList(),
     val customThemes: List<AppThemeConfig> = emptyList(),
     val userSettings: UserSettings? = null
 ) {
@@ -81,7 +84,8 @@ data class BackupPreview(
     val listeningSessionsCount: Int,
     val customThemesCount: Int,
     val matchedLocalSongsCount: Int,
-    val totalBackupSongsCount: Int
+    val totalBackupSongsCount: Int,
+    val savedQueuesCount: Int = 0
 )
 
 data class BackupRestoreResult(
@@ -92,7 +96,8 @@ data class BackupRestoreResult(
     val themesRestored: Int,
     val lyricsRestored: Int = 0,
     val journalsRestored: Int = 0,
-    val overridesRestored: Int = 0
+    val overridesRestored: Int = 0,
+    val savedQueuesRestored: Int = 0
 )
 
 class BackupManager(
@@ -120,6 +125,7 @@ class BackupManager(
         val journalEntries = database.journalDao().getAllEntriesOnce()
         val sessions = database.listeningDao().getAllSessionsOnce()
         val daily = database.listeningDao().getAllDailySummariesOnce()
+        val savedQueues = database.savedQueueDao().getAllQueuesOnce()
         val customThemes = settingsRepository.getCustomThemesOnce()
         val settings = settingsRepository.getSettingsOnce()
 
@@ -155,6 +161,7 @@ class BackupManager(
             journalEntries = journalEntries,
             listeningSessions = sessions,
             dailySummaries = daily,
+            savedQueues = savedQueues,
             customThemes = customThemes,
             userSettings = settings
         )
@@ -174,7 +181,26 @@ class BackupManager(
             payload.songLyrics.size +
             payload.journalEntries.size +
             payload.listeningSessions.size +
+            payload.savedQueues.size +
             payload.customThemes.size
+    }
+
+    suspend fun createPreRepairSafetyBackup(): File = withContext(Dispatchers.IO) {
+        val payload = buildBackupPayload()
+        val encoded = json.encodeToString(payload)
+        if (encoded.isBlank()) {
+            throw IllegalStateException("Encoded safety backup payload was empty.")
+        }
+        val dir = File(context.filesDir, "safety_backups")
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Unable to create safety backup directory.")
+        }
+        val outFile = File(dir, "pre_repair_backup_${System.currentTimeMillis()}.json")
+        outFile.writeText(encoded, Charsets.UTF_8)
+        if (!outFile.exists() || outFile.length() == 0L) {
+            throw IllegalStateException("Safety backup file verification failed.")
+        }
+        outFile
     }
 
     suspend fun previewBackupFromUri(uri: Uri): BackupPreview = withContext(Dispatchers.IO) {
@@ -200,7 +226,8 @@ class BackupManager(
             listeningSessionsCount = backup.listeningSessions.size,
             customThemesCount = backup.customThemes.size,
             matchedLocalSongsCount = matchedCount,
-            totalBackupSongsCount = backup.songUriById.size
+            totalBackupSongsCount = backup.songUriById.size,
+            savedQueuesCount = backup.savedQueues.size
         )
     }
 
@@ -225,6 +252,7 @@ class BackupManager(
         var lyricsRestored = 0
         var journalsRestored = 0
         var overridesRestored = 0
+        var savedQueuesRestored = 0
 
         database.withTransaction {
             val allSongs = database.songDao().getAllSongsOnce()
@@ -240,6 +268,7 @@ class BackupManager(
                 database.playlistDao().getAllPlaylistsOnce().forEach {
                     database.playlistDao().deletePlaylistById(it.id)
                 }
+                database.savedQueueDao().clearAllQueues()
                 database.tagDao().getAllTagsOnce().forEach {
                     database.tagDao().deleteTagById(it.id)
                 }
@@ -431,6 +460,29 @@ class BackupManager(
             backup.dailySummaries.forEach { summary ->
                 database.listeningDao().upsertDailySummary(summary)
             }
+
+            // 7b. Restore Saved Queues mapped via oldIdToNewSongId
+            val existingQueueNames = database.savedQueueDao().getAllQueuesOnce()
+                .map { it.name.trim().lowercase() }
+                .toHashSet()
+            backup.savedQueues.forEach { queue ->
+                val remappedIds = queue.songIdsCsv.split(',')
+                    .mapNotNull { it.trim().toLongOrNull() }
+                    .mapNotNull { oldIdToNewSongId[it] }
+                if (remappedIds.isEmpty()) return@forEach
+                val normalizedKey = queue.name.trim().lowercase()
+                if (mode == RestoreMode.REPLACE || normalizedKey !in existingQueueNames) {
+                    database.savedQueueDao().insertQueue(
+                        queue.copy(
+                            id = 0L,
+                            songIdsCsv = remappedIds.joinToString(","),
+                            currentIndex = queue.currentIndex.coerceIn(0, remappedIds.lastIndex)
+                        )
+                    )
+                    existingQueueNames.add(normalizedKey)
+                    savedQueuesRestored++
+                }
+            }
         }
 
         // 8. Restore Custom Themes & User Settings (outside SQLite tx since stored in DataStore)
@@ -457,7 +509,8 @@ class BackupManager(
             themesRestored = backup.customThemes.size,
             lyricsRestored = lyricsRestored,
             journalsRestored = journalsRestored,
-            overridesRestored = overridesRestored
+            overridesRestored = overridesRestored,
+            savedQueuesRestored = savedQueuesRestored
         )
     }
 }

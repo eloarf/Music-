@@ -8,6 +8,7 @@ import com.example.ui.journal.JournalViewModel
 import com.example.ui.library.LibraryViewModel
 import com.example.ui.player.LyricsViewModel
 import com.example.ui.playlists.PlaylistsViewModel
+import com.example.ui.search.SearchViewModel
 import com.example.ui.settings.SettingsViewModel
 
 class AppViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
@@ -21,6 +22,7 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
             modelClass.isAssignableFrom(SettingsViewModel::class.java) -> SettingsViewModel(container) as T
             modelClass.isAssignableFrom(LyricsViewModel::class.java) -> LyricsViewModel(container) as T
             modelClass.isAssignableFrom(JournalViewModel::class.java) -> JournalViewModel(container) as T
+            modelClass.isAssignableFrom(SearchViewModel::class.java) -> SearchViewModel(container) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }

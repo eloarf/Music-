@@ -180,24 +180,77 @@ class ListeningSessionTracker(
     }
 
     @Synchronized
-    fun onSeekAway(minPreviousListenedMs: Long = MIN_SESSION_MS) {
-        val song = activeSong ?: return
-        val source = activeSource
-        val sourceType = activeSourceType
-        val playlistId = activeSourcePlaylistId
-        val wasPlaying = playIntervalStartElapsed != null
-        val total = currentAccumulatedPlayMs()
-        if (total < minPreviousListenedMs) {
-            return
+    fun hasActiveSessionReachedCompletion(): Boolean {
+        val song = activeSong ?: return false
+        return song.durationMs > 0L &&
+            currentAccumulatedPlayMs() >= (song.durationMs * COMPLETION_THRESHOLD_RATIO).toLong()
+    }
+
+    @Synchronized
+    fun onSeekWithinTrack(
+        deltaMs: Long,
+        targetPositionMs: Long,
+        isPlayingNow: Boolean,
+        song: Song? = activeSong,
+        source: String = activeSource,
+        sourceType: String = activeSourceType,
+        sourcePlaylistId: Long? = activeSourcePlaylistId
+    ) {
+        val current = activeSong
+        if (deltaMs != 0L && current != null) {
+            recordSeek(deltaMs)
         }
-        flushActiveSessionInternal(endReason = ListeningSessionEntity.REASON_SEEK_AWAY)
-        startNewSessionLocked(
+        val resolvedSource = source.ifBlank { activeSource }
+        val resolvedSourceType = sourceType.ifBlank {
+            ListeningSessionEntity.inferSourceType(resolvedSource)
+        }
+        val resolvedPlaylistId = if (resolvedSourceType == ListeningSessionEntity.SOURCE_PLAYLIST) {
+            sourcePlaylistId
+        } else {
+            null
+        }
+
+        if (targetPositionMs.coerceAtLeast(0L) <= RESTART_POSITION_THRESHOLD_MS) {
+            if (current != null && hasActiveSessionReachedCompletion()) {
+                flushActiveSessionInternal(endReason = ListeningSessionEntity.REASON_NATURAL_END)
+                startNewSessionLocked(
+                    song = current,
+                    source = resolvedSource,
+                    sourceType = resolvedSourceType,
+                    sourcePlaylistId = resolvedPlaylistId,
+                    isPlayingNow = isPlayingNow,
+                    isReplayed = true
+                )
+            } else if (current == null && song != null) {
+                startNewSessionLocked(
+                    song = song,
+                    source = resolvedSource,
+                    sourceType = resolvedSourceType,
+                    sourcePlaylistId = resolvedPlaylistId,
+                    isPlayingNow = isPlayingNow,
+                    isReplayed = true
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    fun onExplicitTrackRestart(
+        isPlayingNow: Boolean,
+        song: Song? = activeSong,
+        source: String = activeSource,
+        sourceType: String = activeSourceType,
+        sourcePlaylistId: Long? = activeSourcePlaylistId,
+        currentPositionMs: Long = 0L
+    ) {
+        onSeekWithinTrack(
+            deltaMs = -currentPositionMs.coerceAtLeast(0L),
+            targetPositionMs = 0L,
+            isPlayingNow = isPlayingNow,
             song = song,
             source = source,
             sourceType = sourceType,
-            sourcePlaylistId = playlistId,
-            isPlayingNow = wasPlaying,
-            isReplayed = true
+            sourcePlaylistId = sourcePlaylistId
         )
     }
 
@@ -486,5 +539,7 @@ class ListeningSessionTracker(
         const val MIN_SESSION_MS = 1_500L
         const val DEFAULT_CHECKPOINT_INTERVAL_MS = 20_000L
         const val REPLAY_WINDOW_MS = 15 * 60_000L
+        const val COMPLETION_THRESHOLD_RATIO = 0.80
+        const val RESTART_POSITION_THRESHOLD_MS = 5_000L
     }
 }

@@ -37,8 +37,17 @@ enum class LibraryTab(val label: String) {
     ALBUMS("Albums"),
     ARTISTS("Artists"),
     GENRES("Genres"),
+    FOLDERS("Folders"),
     FORMATS("Formats")
 }
+
+@Immutable
+data class FolderGroup(
+    val folderPath: String,
+    val displayName: String,
+    val songs: List<Song>,
+    val totalDurationMs: Long
+)
 
 @Immutable
 data class AlbumGroup(
@@ -74,6 +83,7 @@ data class LibraryUiState(
     val albums: List<AlbumGroup> = emptyList(),
     val artists: List<ArtistGroup> = emptyList(),
     val genreGroups: List<GenreBrowserGroup> = emptyList(),
+    val folders: List<FolderGroup> = emptyList(),
     val formats: List<FormatGroup> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
     val allGenres: List<GenreEntity> = emptyList(),
@@ -84,6 +94,9 @@ data class LibraryUiState(
     val sortOption: LibrarySortOption = LibrarySortOption.TITLE,
     val selectedTagFilter: String? = null,
     val selectedGenreFilter: String? = null,
+    val selectedFolderFilter: String? = null,
+    val excludedFolderPaths: Set<String> = emptySet(),
+    val ignoreNomediaFolders: Boolean = true,
     val isSelectionMode: Boolean = false,
     val selectedSongIds: Set<Long> = emptySet(),
     val showUnavailable: Boolean = true,
@@ -101,6 +114,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val sortOption = MutableStateFlow(LibrarySortOption.TITLE)
     private val selectedTagFilter = MutableStateFlow<String?>(null)
     private val selectedGenreFilter = MutableStateFlow<String?>(null)
+    private val selectedFolderFilter = MutableStateFlow<String?>(null)
     private val isSelectionMode = MutableStateFlow(false)
     private val selectedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isScanning = MutableStateFlow(false)
@@ -132,6 +146,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         sortOption,
         selectedTagFilter,
         selectedGenreFilter,
+        selectedFolderFilter,
         isSelectionMode,
         selectedSongIds,
         isScanning,
@@ -151,11 +166,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val sort = values[7] as LibrarySortOption
         val tagFilter = values[8] as String?
         val genreFilter = values[9] as String?
-        val selectionMode = values[10] as Boolean
+        val folderFilter = values[10] as String?
+        val selectionMode = values[11] as Boolean
         @Suppress("UNCHECKED_CAST")
-        val selectionIds = values[11] as Set<Long>
-        val scanning = values[12] as Boolean
-        val banner = values[13] as String?
+        val selectionIds = values[12] as Set<Long>
+        val scanning = values[13] as Boolean
+        val banner = values[14] as String?
 
         val filtered = allSongs.filter { song ->
             val availOk = settings.showUnavailableTracks || song.isAvailable
@@ -163,6 +179,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 song.title.contains(query, ignoreCase = true) ||
                 song.artist.contains(query, ignoreCase = true) ||
                 song.album.contains(query, ignoreCase = true) ||
+                song.folderPath.contains(query, ignoreCase = true) ||
                 song.tags.any { it.name.contains(query, ignoreCase = true) } ||
                 song.genres.any { it.name.contains(query, ignoreCase = true) }
             val tagOk = tagFilter == null || song.tags.any { it.name.equals(tagFilter, ignoreCase = true) }
@@ -195,6 +212,17 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             )
         }.sortedBy { it.name.lowercase() }
 
+        val folders = filtered.groupBy {
+            com.example.data.scanner.FolderPathResolver.normalizeFolderPath(it.folderPath)
+        }.map { (path, grp) ->
+            FolderGroup(
+                folderPath = path,
+                displayName = com.example.data.scanner.FolderPathResolver.folderDisplayName(path),
+                songs = grp.sortedWith(compareBy<Song> { it.trackNumber }.thenBy { it.title.lowercase() }),
+                totalDurationMs = grp.sumOf { it.durationMs }
+            )
+        }.sortedBy { it.displayName.lowercase() }
+
         val formats = filtered.groupBy { it.audioFormat }.map { (fmt, grp) ->
             FormatGroup(format = fmt, songs = grp)
         }.sortedByDescending { it.songs.size }
@@ -219,6 +247,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             albums = albums,
             artists = artists,
             genreGroups = genreGroups,
+            folders = folders,
             formats = formats,
             allTags = tags,
             allGenres = genres,
@@ -229,6 +258,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             sortOption = sort,
             selectedTagFilter = tagFilter,
             selectedGenreFilter = genreFilter,
+            selectedFolderFilter = folderFilter,
+            excludedFolderPaths = settings.excludedFolderPaths,
+            ignoreNomediaFolders = settings.ignoreNomediaFolders,
             isSelectionMode = selectionMode,
             selectedSongIds = selectionIds,
             showUnavailable = settings.showUnavailableTracks,
@@ -328,7 +360,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setSearchQuery(value: String) { searchQuery.value = value }
-    fun setTab(tab: LibraryTab) { selectedTab.value = tab }
+    fun setTab(tab: LibraryTab) {
+        selectedTab.value = tab
+        if (tab != LibraryTab.FOLDERS) {
+            selectedFolderFilter.value = null
+        }
+    }
     fun setSortOption(option: LibrarySortOption) { sortOption.value = option }
 
     fun setTagFilter(tagName: String?) {
@@ -337,6 +374,34 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setGenreFilter(genreName: String?) {
         selectedGenreFilter.value = if (selectedGenreFilter.value == genreName) null else genreName
+    }
+
+    fun setFolderFilter(folderPath: String?) {
+        selectedFolderFilter.value = folderPath
+    }
+
+    fun excludeFolder(folderPath: String) {
+        val clean = com.example.data.scanner.FolderPathResolver.normalizeFolderPath(folderPath)
+        if (clean.isBlank()) {
+            statusBanner.value = "Cannot exclude root storage — exclude a specific subfolder instead."
+            return
+        }
+        viewModelScope.launch {
+            container.settingsRepository.addExcludedFolderPath(clean)
+            if (selectedFolderFilter.value == clean) {
+                selectedFolderFilter.value = null
+            }
+            val res = container.scanner.scanMediaStore(container.settingsRepository.getSettingsOnce().minScanDurationSec)
+            statusBanner.value = "Excluded folder '$clean' (${res.totalAvailableCount} active tracks remaining)."
+        }
+    }
+
+    fun includeFolder(folderPath: String) {
+        viewModelScope.launch {
+            container.settingsRepository.removeExcludedFolderPath(folderPath)
+            val res = container.scanner.scanMediaStore(container.settingsRepository.getSettingsOnce().minScanDurationSec)
+            statusBanner.value = "Re-included '$folderPath' (${res.totalAvailableCount} available tracks)."
+        }
     }
 
     fun startSelectionWithSong(songId: Long) {
@@ -516,6 +581,60 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             container.musicRepository.deleteSongFromLibrary(songId)
             statusBanner.value = "Track removed from library (listening history preserved)."
         }
+    }
+
+    fun getSelectedSongsSnapshot(): List<Song> {
+        val ids = selectedSongIds.value
+        return uiState.value.songs.filter { it.id in ids }
+    }
+
+    fun addSelectedSongsToPlaylist(playlistId: Long) {
+        val ids = selectedSongIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            container.playlistRepository.addSongsToPlaylist(playlistId, ids)
+            statusBanner.value = "Added ${ids.size} track(s) to playlist."
+            clearSelection()
+        }
+    }
+
+    fun createPlaylistWithSelectedSongs(name: String) {
+        val ids = selectedSongIds.value.toList()
+        if (ids.isEmpty() || name.isBlank()) return
+        viewModelScope.launch {
+            val plId = container.playlistRepository.createManualPlaylist(name, "")
+            container.playlistRepository.addSongsToPlaylist(plId, ids)
+            statusBanner.value = "Created '$name' with ${ids.size} track(s)."
+            clearSelection()
+        }
+    }
+
+    fun applyTagToSelectedSongs(tagName: String) {
+        val ids = selectedSongIds.value.toList()
+        if (ids.isEmpty() || tagName.isBlank()) return
+        viewModelScope.launch {
+            val tag = container.tagRepository.applyTagToSongs(ids, tagName)
+            statusBanner.value = if (tag != null) {
+                "Tagged ${ids.size} track(s) with #${tag.name}."
+            } else {
+                "Could not apply tag."
+            }
+            clearSelection()
+        }
+    }
+
+    fun removeSelectedSongsFromLibrary() {
+        val ids = selectedSongIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            container.musicRepository.deleteSongsFromLibrary(ids)
+            statusBanner.value = "Removed ${ids.size} track(s) from library (files & history preserved)."
+            clearSelection()
+        }
+    }
+
+    fun postBanner(message: String) {
+        statusBanner.value = message
     }
 
     fun toggleFavorite(songId: Long) {

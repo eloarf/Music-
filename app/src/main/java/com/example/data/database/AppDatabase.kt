@@ -15,6 +15,7 @@ import com.example.data.database.dao.JournalDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.LyricsDao
 import com.example.data.database.dao.PlaylistDao
+import com.example.data.database.dao.SavedQueueDao
 import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
 import com.example.data.database.entity.ActiveSessionCheckpointEntity
@@ -25,6 +26,7 @@ import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
+import com.example.data.database.entity.SavedQueueEntity
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongLyricsEntity
@@ -48,9 +50,10 @@ import com.example.genres.GenreNormalizer
         ActiveSessionCheckpointEntity::class,
         DailyListeningSummaryEntity::class,
         SongLyricsEntity::class,
-        JournalEntryEntity::class
+        JournalEntryEntity::class,
+        SavedQueueEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -61,6 +64,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun listeningDao(): ListeningDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun journalDao(): JournalDao
+    abstract fun savedQueueDao(): SavedQueueDao
 
     companion object {
         private const val DB_NAME = "personal_music.db"
@@ -504,19 +508,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `folderPath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_queues` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `songIdsCsv` TEXT NOT NULL,
+                        `currentIndex` INTEGER NOT NULL,
+                        `sourceLabel` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> by lazy {
+            arrayOf(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7
+            )
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(
-                    MIGRATION_1_2,
-                    MIGRATION_2_3,
-                    MIGRATION_3_4,
-                    MIGRATION_4_5,
-                    MIGRATION_5_6
-                )
+                .addMigrations(*ALL_MIGRATIONS)
                 .build()
         }
     }

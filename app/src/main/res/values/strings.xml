@@ -14,4 +14,17 @@
     <string name="notif_action_repeat_one">Repeat One</string>
     <string name="notif_action_favorite_on">Unfavorite</string>
     <string name="notif_action_favorite_off">Favorite</string>
+    <string name="widget_description">Offline playback controls for Personal Music</string>
+    <string name="widget_idle_subtitle">Tap Play to resume offline</string>
+    <string name="widget_action_prev">Previous track</string>
+    <string name="widget_action_play_pause">Play or pause</string>
+    <string name="widget_action_next">Next track</string>
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Search Offline Music</string>
+    <string name="shortcut_library_short">Library</string>
+    <string name="shortcut_library_long">Open Music Library</string>
+    <string name="shortcut_shuffle_short">Shuffle</string>
+    <string name="shortcut_shuffle_long">Shuffle All Tracks</string>
+    <string name="shortcut_now_playing_short">Playing</string>
+    <string name="shortcut_now_playing_long">Open Now Playing</string>
 </resources>

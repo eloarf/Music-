@@ -38,5 +38,6 @@ data class SongEntity(
     val genresEditedByUser: Boolean = false,
     val metadataEditedByUser: Boolean = false,
     @ColumnInfo(defaultValue = "0") val rating: Int = 0,
-    @ColumnInfo(defaultValue = "0") val isFavorite: Boolean = false
+    @ColumnInfo(defaultValue = "0") val isFavorite: Boolean = false,
+    @ColumnInfo(defaultValue = "''") val folderPath: String = ""
 )

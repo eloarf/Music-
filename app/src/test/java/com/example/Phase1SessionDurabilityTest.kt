@@ -272,7 +272,7 @@ class Phase1SessionDurabilityTest {
     }
 
     @Test
-    fun `all end reasons including skip next, skip previous, seek away, stopped, interrupted are classified accurately`() = runBlocking {
+    fun `all end reasons including skip next, skip previous, stopped, interrupted are classified accurately and in-track seek does not split`() = runBlocking {
         val songA = seedSong(title = "Track A", uriSuffix = "track_a")
         val songB = seedSong(title = "Track B", uriSuffix = "track_b")
         val songC = seedSong(title = "Track C", uriSuffix = "track_c")
@@ -287,9 +287,9 @@ class Phase1SessionDurabilityTest {
         advanceClocks(12_000L)
         tracker.onTrackSelected(songA, "LIBRARY", isPlayingNow = true, previousEndReason = ListeningSessionEntity.REASON_SKIPPED_PREVIOUS)
 
-        // 3. SEEK_AWAY (user restarts/scrubs far away inside active track -> starts fresh session)
+        // 3. In-track seek keeps the active session intact (no SEEK_AWAY split)
         advanceClocks(35_000L)
-        tracker.onSeekAway()
+        tracker.onSeekWithinTrack(deltaMs = -20_000L, targetPositionMs = 15_000L, isPlayingNow = true)
 
         // 4. UNKNOWN fallback when generic track change occurs without explicit transition reason
         advanceClocks(15_000L)
@@ -301,12 +301,14 @@ class Phase1SessionDurabilityTest {
         tracker.awaitPendingPersistence()
 
         val sessions = db.listeningDao().getAllSessionsOnce().sortedBy { it.sessionStart }
-        assertEquals(5, sessions.size)
+        assertEquals(4, sessions.size)
         assertEquals(ListeningSessionEntity.REASON_SKIPPED_NEXT, sessions[0].endReason)
         assertEquals(ListeningSessionEntity.REASON_SKIPPED_PREVIOUS, sessions[1].endReason)
-        assertEquals(ListeningSessionEntity.REASON_SEEK_AWAY, sessions[2].endReason)
-        assertEquals(ListeningSessionEntity.REASON_UNKNOWN, sessions[3].endReason)
-        assertEquals(ListeningSessionEntity.REASON_INTERRUPTED, sessions[4].endReason)
+        assertEquals(ListeningSessionEntity.REASON_UNKNOWN, sessions[2].endReason)
+        assertEquals(50_000L, sessions[2].actualListenedMs)
+        assertEquals(1, sessions[2].seekCount)
+        assertTrue(sessions.none { it.endReason == ListeningSessionEntity.REASON_SEEK_AWAY })
+        assertEquals(ListeningSessionEntity.REASON_INTERRUPTED, sessions[3].endReason)
     }
 
     @Test
@@ -398,7 +400,8 @@ class Phase1SessionDurabilityTest {
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
                 AppDatabase.MIGRATION_4_5,
-                AppDatabase.MIGRATION_5_6
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()

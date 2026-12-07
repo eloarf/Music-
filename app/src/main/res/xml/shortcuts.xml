@@ -1,0 +1,49 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutId="shortcut_search"
+        android:shortcutLongLabel="@string/shortcut_search_long"
+        android:shortcutShortLabel="@string/shortcut_search_short">
+        <intent
+            android:action="com.example.action.SHORTCUT_SEARCH"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.personalmusic.kxrmqz" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_music_notification"
+        android:shortcutId="shortcut_library"
+        android:shortcutLongLabel="@string/shortcut_library_long"
+        android:shortcutShortLabel="@string/shortcut_library_short">
+        <intent
+            android:action="com.example.action.SHORTCUT_LIBRARY"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.personalmusic.kxrmqz" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_notif_shuffle_on"
+        android:shortcutId="shortcut_shuffle_all"
+        android:shortcutLongLabel="@string/shortcut_shuffle_long"
+        android:shortcutShortLabel="@string/shortcut_shuffle_short">
+        <intent
+            android:action="com.example.action.SHORTCUT_SHUFFLE_ALL"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.personalmusic.kxrmqz" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_play"
+        android:shortcutId="shortcut_now_playing"
+        android:shortcutLongLabel="@string/shortcut_now_playing_long"
+        android:shortcutShortLabel="@string/shortcut_now_playing_short">
+        <intent
+            android:action="com.example.action.SHORTCUT_NOW_PLAYING"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.personalmusic.kxrmqz" />
+    </shortcut>
+</shortcuts>

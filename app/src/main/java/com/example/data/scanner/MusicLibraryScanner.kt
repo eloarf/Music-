@@ -30,13 +30,16 @@ class MusicLibraryScanner(
     private val settingsRepository: SettingsRepository
 ) {
     suspend fun scanMediaStore(minDurationSec: Int): ScanSummary = withContext(Dispatchers.IO) {
+        val settings = settingsRepository.getSettingsOnce()
+        val excludedFolders = settings.excludedFolderPaths
+
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
 
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.TITLE,
@@ -51,6 +54,12 @@ class MusicLibraryScanner(
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.IS_MUSIC
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        }
+        @Suppress("DEPRECATION")
+        projectionList.add(MediaStore.Audio.Media.DATA)
+        val projection = projectionList.toTypedArray()
 
         val minDurationMs = minDurationSec.coerceAtLeast(0) * 1000L
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
@@ -79,11 +88,31 @@ class MusicLibraryScanner(
             val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
             val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else -1
+            @Suppress("DEPRECATION")
+            val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
 
             while (cursor.moveToNext()) {
                 val mediaId = cursor.getLong(idCol)
                 val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
                 val uriStr = contentUri.toString()
+
+                val rawRelPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                val rawDataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val folderPath = FolderPathResolver.fromMediaStore(rawRelPath, rawDataPath)
+
+                val existing = songDao.getSongByUri(uriStr)
+                if (FolderPathResolver.isFolderExcluded(folderPath, excludedFolders)) {
+                    if (existing != null) {
+                        if (existing.folderPath != folderPath || existing.isAvailable) {
+                            songDao.updateSong(existing.copy(folderPath = folderPath, isAvailable = false))
+                        }
+                    }
+                    continue
+                }
+
                 presentUris.add(uriStr)
 
                 val fileName = if (nameCol >= 0) cursor.getString(nameCol) ?: "track_$mediaId" else "track_$mediaId"
@@ -98,8 +127,10 @@ class MusicLibraryScanner(
                 val lastMod = if (modCol >= 0) cursor.getLong(modCol) * 1000L else dateAdded
                 val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
 
-                val existing = songDao.getSongByUri(uriStr)
                 if (existing != null && existing.lastModified == lastMod && existing.isAvailable && !existing.contentHash.isNullOrBlank()) {
+                    if (existing.folderPath != folderPath && folderPath.isNotBlank()) {
+                        songDao.updateSong(existing.copy(folderPath = folderPath))
+                    }
                     continue
                 }
 
@@ -143,7 +174,8 @@ class MusicLibraryScanner(
                             isAvailable = true,
                             sourceType = "MEDIASTORE",
                             genresEditedByUser = false,
-                            metadataEditedByUser = false
+                            metadataEditedByUser = false,
+                            folderPath = folderPath
                         )
                     )
                     if (insertedId > 0L) {
@@ -180,7 +212,8 @@ class MusicLibraryScanner(
                             lastModified = lastMod,
                             audioFormat = extracted.audioFormat,
                             contentHash = extracted.contentHash ?: existing.contentHash,
-                            isAvailable = true
+                            isAvailable = true,
+                            folderPath = folderPath.ifBlank { existing.folderPath }
                         )
                     )
                     if (!existing.genresEditedByUser) {
@@ -198,7 +231,7 @@ class MusicLibraryScanner(
             val existingMediaStore = songDao.getAllSongsOnce().filter { it.sourceType == "MEDIASTORE" }
             val presentSet = presentUris.toHashSet()
             existingMediaStore.forEach { song ->
-                if (song.audioUri !in presentSet && song.isAvailable) {
+                if ((song.audioUri !in presentSet || FolderPathResolver.isFolderExcluded(song.folderPath, excludedFolders)) && song.isAvailable) {
                     songDao.setAvailability(song.id, false)
                 }
             }
@@ -266,13 +299,24 @@ class MusicLibraryScanner(
     }
 
     private suspend fun scanSafTree(treeUri: Uri): Pair<Int, Int> {
+        val settings = settingsRepository.getSettingsOnce()
         val docId = DocumentsContract.getTreeDocumentId(treeUri)
         val audioUris = mutableListOf<Uri>()
-        collectAudioUrisFromTree(treeUri, docId, audioUris)
+        collectAudioUrisFromTree(
+            treeUri = treeUri,
+            parentDocId = docId,
+            out = audioUris,
+            ignoreNomedia = settings.ignoreNomediaFolders,
+            excludedFolders = settings.excludedFolderPaths
+        )
 
         var added = 0
         var updated = 0
         for (uri in audioUris) {
+            val folderPath = FolderPathResolver.fromSafUri(uri)
+            if (FolderPathResolver.isFolderExcluded(folderPath, settings.excludedFolderPaths)) {
+                continue
+            }
             val result = upsertSafUri(uri)
             if (result == UpsertResult.ADDED) added++ else if (result == UpsertResult.UPDATED) updated++
         }
@@ -280,10 +324,12 @@ class MusicLibraryScanner(
     }
 
     suspend fun reconcileSafSongs(): Int = withContext(Dispatchers.IO) {
+        val settings = settingsRepository.getSettingsOnce()
         var markedUnavailable = 0
         val safSongs = songDao.getAllSongsOnce().filter { it.sourceType == "SAF" }
         for (song in safSongs) {
-            val accessible = isUriAccessible(Uri.parse(song.audioUri))
+            val excluded = FolderPathResolver.isFolderExcluded(song.folderPath, settings.excludedFolderPaths)
+            val accessible = !excluded && isUriAccessible(Uri.parse(song.audioUri))
             if (song.isAvailable != accessible) {
                 songDao.setAvailability(song.id, accessible)
                 if (!accessible) markedUnavailable++
@@ -300,27 +346,61 @@ class MusicLibraryScanner(
         }
     }
 
-    private fun collectAudioUrisFromTree(treeUri: Uri, parentDocId: String, out: MutableList<Uri>) {
+    private fun collectAudioUrisFromTree(
+        treeUri: Uri,
+        parentDocId: String,
+        out: MutableList<Uri>,
+        ignoreNomedia: Boolean,
+        excludedFolders: Set<String>
+    ) {
+        val dirFolderPath = FolderPathResolver.fromSafDocumentId(
+            if (parentDocId.endsWith("/")) parentDocId else "$parentDocId/placeholder"
+        )
+        if (dirFolderPath.isNotBlank() && FolderPathResolver.isFolderExcluded(dirFolderPath, excludedFolders)) {
+            return
+        }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
         )
+        val subDirs = mutableListOf<String>()
+        val audioDocs = mutableListOf<Uri>()
+        var hasNomedia = false
+
         runCatching {
             context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 while (cursor.moveToNext()) {
                     if (idCol < 0 || mimeCol < 0) continue
                     val childId = cursor.getString(idCol)
                     val mime = cursor.getString(mimeCol) ?: ""
+                    val displayName = if (nameCol >= 0) cursor.getString(nameCol) ?: "" else ""
+                    if (ignoreNomedia && displayName.equals(".nomedia", ignoreCase = true)) {
+                        hasNomedia = true
+                        break
+                    }
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        collectAudioUrisFromTree(treeUri, childId, out)
+                        subDirs.add(childId)
                     } else if (mime.startsWith("audio/") || mime == "application/ogg") {
-                        out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
+                        audioDocs.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
                     }
                 }
             }
+        }
+        if (hasNomedia) return
+        out.addAll(audioDocs)
+        subDirs.forEach { childDirId ->
+            collectAudioUrisFromTree(
+                treeUri = treeUri,
+                parentDocId = childDirId,
+                out = out,
+                ignoreNomedia = ignoreNomedia,
+                excludedFolders = excludedFolders
+            )
         }
     }
 
@@ -328,6 +408,7 @@ class MusicLibraryScanner(
 
     private suspend fun upsertSafUri(uri: Uri): UpsertResult {
         val uriStr = uri.toString()
+        val folderPath = FolderPathResolver.fromSafUri(uri)
         val existing = songDao.getSongByUri(uriStr)
         val extracted = metadataReader.extractMetadata(uri)
         val now = System.currentTimeMillis()
@@ -352,7 +433,8 @@ class MusicLibraryScanner(
                     isAvailable = true,
                     sourceType = "SAF",
                     genresEditedByUser = false,
-                    metadataEditedByUser = false
+                    metadataEditedByUser = false,
+                    folderPath = folderPath
                 )
             )
             if (insertedId > 0L) {
@@ -383,7 +465,8 @@ class MusicLibraryScanner(
                     lastModified = now,
                     audioFormat = extracted.audioFormat,
                     contentHash = extracted.contentHash ?: existing.contentHash,
-                    isAvailable = true
+                    isAvailable = true,
+                    folderPath = folderPath.ifBlank { existing.folderPath }
                 )
             )
             if (!existing.genresEditedByUser) {

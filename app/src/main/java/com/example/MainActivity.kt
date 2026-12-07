@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -9,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -75,6 +78,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.AppViewModelFactory
 import com.example.data.model.Song
+import com.example.data.scanner.PhysicalDeleteOutcome
+import com.example.data.scanner.PhysicalFileDeleter
 import com.example.themes.ThemePresets
 import com.example.ui.analytics.AnalyticsViewModel
 import com.example.ui.analytics.StatisticsScreen
@@ -87,7 +92,10 @@ import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
 import com.example.ui.components.SongListeningHistoryDialog
 import com.example.ui.components.TagPickerDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.journal.JournalScreen
@@ -103,6 +111,7 @@ import com.example.ui.navigation.AlbumDetailRoute
 import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.DiscoveryRoute
 import com.example.ui.navigation.DuplicatesRoute
+import com.example.ui.navigation.EqualizerRoute
 import com.example.ui.navigation.GenreDetailRoute
 import com.example.ui.navigation.GenreManagerRoute
 import com.example.ui.navigation.HomeRoute
@@ -112,17 +121,21 @@ import com.example.ui.navigation.LyricsRoute
 import com.example.ui.navigation.NowPlayingRoute
 import com.example.ui.navigation.PlaylistDetailRoute
 import com.example.ui.navigation.PlaylistsRoute
+import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.StatsRoute
 import com.example.ui.navigation.TagManagerRoute
 import com.example.ui.navigation.ThemeStudioRoute
 import com.example.ui.navigation.WrappedReportRoute
+import com.example.ui.player.EqualizerScreen
 import com.example.ui.player.LyricsScreen
 import com.example.ui.player.LyricsViewModel
 import com.example.ui.player.NowPlayingScreen
 import com.example.ui.playlists.PlaylistDetailScreen
 import com.example.ui.playlists.PlaylistsScreen
 import com.example.ui.playlists.PlaylistsViewModel
+import com.example.ui.search.SearchScreen
+import com.example.ui.search.SearchViewModel
 import com.example.ui.settings.GenreManagerScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
@@ -141,14 +154,13 @@ private data class TopNavItem(
 
 class MainActivity : ComponentActivity() {
     private val openNowPlayingSignal = mutableIntStateOf(0)
+    private val shortcutActionSignal = mutableStateOf<Pair<Int, String>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.example.backup.LibraryMaintenanceWorker.schedulePeriodic(applicationContext)
-        if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
-            openNowPlayingSignal.intValue++
-        }
+        processLaunchIntent(intent)
         val appContainer = (application as PersonalMusicApp).container
         val vmFactory = AppViewModelFactory(appContainer)
 
@@ -160,7 +172,8 @@ class MainActivity : ComponentActivity() {
                 PersonalMusicRoot(
                     appContainer = appContainer,
                     vmFactory = vmFactory,
-                    openNowPlayingTrigger = openNowPlayingSignal.intValue
+                    openNowPlayingTrigger = openNowPlayingSignal.intValue,
+                    shortcutActionEvent = shortcutActionSignal.value
                 )
             }
         }
@@ -169,13 +182,31 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        processLaunchIntent(intent)
+    }
+
+    private fun processLaunchIntent(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) {
             openNowPlayingSignal.intValue++
+        }
+        val action = intent.action
+        if (action == ACTION_SHORTCUT_SEARCH ||
+            action == ACTION_SHORTCUT_LIBRARY ||
+            action == ACTION_SHORTCUT_SHUFFLE_ALL ||
+            action == ACTION_SHORTCUT_NOW_PLAYING
+        ) {
+            val nextSeq = (shortcutActionSignal.value?.first ?: 0) + 1
+            shortcutActionSignal.value = nextSeq to action
         }
     }
 
     companion object {
         const val EXTRA_OPEN_NOW_PLAYING = "com.example.extra.OPEN_NOW_PLAYING"
+        const val ACTION_SHORTCUT_SEARCH = "com.example.action.SHORTCUT_SEARCH"
+        const val ACTION_SHORTCUT_LIBRARY = "com.example.action.SHORTCUT_LIBRARY"
+        const val ACTION_SHORTCUT_SHUFFLE_ALL = "com.example.action.SHORTCUT_SHUFFLE_ALL"
+        const val ACTION_SHORTCUT_NOW_PLAYING = "com.example.action.SHORTCUT_NOW_PLAYING"
     }
 }
 
@@ -183,7 +214,8 @@ class MainActivity : ComponentActivity() {
 private fun PersonalMusicRoot(
     appContainer: com.example.core.AppContainer,
     vmFactory: AppViewModelFactory,
-    openNowPlayingTrigger: Int
+    openNowPlayingTrigger: Int,
+    shortcutActionEvent: Pair<Int, String>?
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -197,6 +229,7 @@ private fun PersonalMusicRoot(
     val settingsViewModel: SettingsViewModel = viewModel(factory = vmFactory)
     val lyricsViewModel: LyricsViewModel = viewModel(factory = vmFactory)
     val journalViewModel: JournalViewModel = viewModel(factory = vmFactory)
+    val searchViewModel: SearchViewModel = viewModel(factory = vmFactory)
 
     val playbackState by appContainer.playbackController.uiState.collectAsStateWithLifecycle()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
@@ -274,6 +307,41 @@ private fun PersonalMusicRoot(
         }
     }
 
+    var pendingPermanentDeleteSong by remember { mutableStateOf<Song?>(null) }
+    val permanentDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+        onResult = { result ->
+            val target = pendingPermanentDeleteSong
+            pendingPermanentDeleteSong = null
+            if (result.resultCode == Activity.RESULT_OK && target != null) {
+                libraryViewModel.deleteSongFromLibrary(target.id)
+                uiScope.launch {
+                    snackbarHostState.showSnackbar("Deleted '${target.title}' from device storage")
+                }
+            }
+        }
+    )
+
+    val handlePermanentDelete: (Song) -> Unit = { song ->
+        when (val outcome = PhysicalFileDeleter.deleteSongFile(context, song.audioUri, song.sourceType)) {
+            PhysicalDeleteOutcome.Deleted -> {
+                libraryViewModel.deleteSongFromLibrary(song.id)
+                uiScope.launch {
+                    snackbarHostState.showSnackbar("Deleted '${song.title}' from device storage")
+                }
+            }
+            is PhysicalDeleteOutcome.RequiresConfirmation -> {
+                pendingPermanentDeleteSong = song
+                permanentDeleteLauncher.launch(IntentSenderRequest.Builder(outcome.intentSender).build())
+            }
+            is PhysicalDeleteOutcome.Failed -> {
+                uiScope.launch {
+                    snackbarHostState.showSnackbar(outcome.reason)
+                }
+            }
+        }
+    }
+
     // Surface playback errors cleanly
     LaunchedEffect(playbackState.errorMessage) {
         playbackState.errorMessage?.let { msg ->
@@ -292,6 +360,48 @@ private fun PersonalMusicRoot(
             if (currentDest?.hasRoute<NowPlayingRoute>() != true) {
                 navController.navigate(NowPlayingRoute) {
                     launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    var lastConsumedShortcutSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(shortcutActionEvent) {
+        val event = shortcutActionEvent ?: return@LaunchedEffect
+        if (event.first <= lastConsumedShortcutSeq) return@LaunchedEffect
+        lastConsumedShortcutSeq = event.first
+        when (event.second) {
+            MainActivity.ACTION_SHORTCUT_SEARCH -> {
+                navController.navigate(SearchRoute) { launchSingleTop = true }
+            }
+            MainActivity.ACTION_SHORTCUT_LIBRARY -> {
+                navController.navigate(LibraryRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            MainActivity.ACTION_SHORTCUT_SHUFFLE_ALL -> {
+                val available = withContext(Dispatchers.IO) {
+                    appContainer.musicRepository.observeAllSongs().first().filter { it.isAvailable }
+                }
+                if (available.isNotEmpty()) {
+                    val shuffled = withContext(Dispatchers.Default) { available.shuffled() }
+                    appContainer.playbackController.playSongs(shuffled, 0, "HOME_SHUFFLE")
+                    navController.navigate(NowPlayingRoute) { launchSingleTop = true }
+                }
+            }
+            MainActivity.ACTION_SHORTCUT_NOW_PLAYING -> {
+                if (playbackState.currentSong != null) {
+                    navController.navigate(NowPlayingRoute) { launchSingleTop = true }
+                } else {
+                    val snap = withContext(Dispatchers.IO) {
+                        appContainer.settingsRepository.getPlaybackResumeSnapshotOnce()
+                    }
+                    if (snap != null && snap.songIds.isNotEmpty()) {
+                        appContainer.playbackController.resumeFromSnapshot(snap)
+                        navController.navigate(NowPlayingRoute) { launchSingleTop = true }
+                    }
                 }
             }
         }
@@ -319,7 +429,8 @@ private fun PersonalMusicRoot(
         currentDest?.hasRoute<NowPlayingRoute>() != true &&
         currentDest?.hasRoute<LyricsRoute>() != true &&
         currentDest?.hasRoute<ThemeStudioRoute>() != true &&
-        currentDest?.hasRoute<WrappedReportRoute>() != true
+        currentDest?.hasRoute<WrappedReportRoute>() != true &&
+        currentDest?.hasRoute<EqualizerRoute>() != true
 
     var homeMoreSong by remember { mutableStateOf<Song?>(null) }
     var homeGenreSong by remember { mutableStateOf<Song?>(null) }
@@ -515,10 +626,8 @@ private fun PersonalMusicRoot(
                             }
                         },
                         onOpenSearch = {
-                            navController.navigate(LibraryRoute) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            navController.navigate(SearchRoute) {
                                 launchSingleTop = true
-                                restoreState = true
                             }
                         },
                         onOpenDiscovery = { navController.navigate(DiscoveryRoute) },
@@ -556,7 +665,58 @@ private fun PersonalMusicRoot(
                         onOpenJournalForSong = { song -> quickJournalSong = song },
                         onOpenArtist = { artistName ->
                             navController.navigate(ArtistDetailRoute(artistName))
+                        },
+                        onOpenGlobalSearch = {
+                            navController.navigate(SearchRoute) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onAddMultipleToQueue = { songs ->
+                            appContainer.playbackController.addSongsToQueue(songs)
+                            uiScope.launch {
+                                snackbarHostState.showSnackbar("Added ${songs.size} track(s) to queue")
+                            }
+                        },
+                        onDeleteFilePermanently = handlePermanentDelete
+                    )
+                }
+
+                composable<SearchRoute> {
+                    SearchScreen(
+                        viewModel = searchViewModel,
+                        playbackState = playbackState,
+                        onBack = { navController.popBackStack() },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onOpenAlbum = { albumName, artistName ->
+                            navController.navigate(AlbumDetailRoute(albumName, artistName))
+                        },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName))
+                        },
+                        onOpenPlaylist = { playlistId ->
+                            navController.navigate(PlaylistDetailRoute(playlistId))
+                        },
+                        onOpenGenre = { genreId ->
+                            navController.navigate(GenreDetailRoute(genreId))
+                        },
+                        onOpenLyrics = { songId ->
+                            navController.navigate(LyricsRoute(songId))
+                        },
+                        onOpenJournal = {
+                            navController.navigate(JournalRoute)
+                        },
+                        onOpenSongMore = { song ->
+                            homeMoreSong = song
                         }
+                    )
+                }
+
+                composable<EqualizerRoute> {
+                    EqualizerScreen(
+                        effectsManager = appContainer.audioEffectsManager,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -714,6 +874,7 @@ private fun PersonalMusicRoot(
                         onOpenJournal = { navController.navigate(JournalRoute) },
                         onOpenDiscovery = { navController.navigate(DiscoveryRoute) },
                         onOpenDuplicates = { navController.navigate(DuplicatesRoute) },
+                        onOpenEqualizer = { navController.navigate(EqualizerRoute) },
                         onExportBackup = {
                             exportBackupLauncher.launch("personal_music_backup.json")
                         },
@@ -766,6 +927,9 @@ private fun PersonalMusicRoot(
                             fadeOut(animationSpec = tween(150))
                     }
                 ) {
+                    val savedQueues by appContainer.savedQueueRepository
+                        .observeAllSavedQueues()
+                        .collectAsStateWithLifecycle(initialValue = emptyList())
                     NowPlayingScreen(
                         playbackState = playbackState,
                         progressFlow = appContainer.playbackController.progressFlow,
@@ -817,6 +981,49 @@ private fun PersonalMusicRoot(
                         },
                         onAddSongsToQueue = { songsToAdd ->
                             appContainer.playbackController.addSongsToQueue(songsToAdd)
+                        },
+                        savedQueues = savedQueues,
+                        onSaveCurrentQueue = { name ->
+                            uiScope.launch {
+                                appContainer.savedQueueRepository.saveQueue(
+                                    name = name,
+                                    songs = playbackState.queue,
+                                    currentIndex = playbackState.currentIndex,
+                                    sourceLabel = playbackState.playbackSource
+                                )
+                                snackbarHostState.showSnackbar("Saved queue \"$name\"")
+                            }
+                        },
+                        onLoadSavedQueue = { savedQueue ->
+                            uiScope.launch {
+                                val (resolved, idx) = withContext(Dispatchers.IO) {
+                                    appContainer.savedQueueRepository.resolveSongsForSavedQueue(savedQueue)
+                                }
+                                if (resolved.isNotEmpty()) {
+                                    appContainer.playbackController.loadSavedQueue(resolved, idx, savedQueue.name)
+                                } else {
+                                    snackbarHostState.showSnackbar("Saved queue has no available tracks.")
+                                }
+                            }
+                        },
+                        onAppendSavedQueue = { savedQueue ->
+                            uiScope.launch {
+                                val (resolved, _) = withContext(Dispatchers.IO) {
+                                    appContainer.savedQueueRepository.resolveSongsForSavedQueue(savedQueue)
+                                }
+                                if (resolved.isNotEmpty()) {
+                                    appContainer.playbackController.addSongsToQueue(resolved)
+                                    snackbarHostState.showSnackbar("Appended ${resolved.size} tracks from \"${savedQueue.name}\"")
+                                }
+                            }
+                        },
+                        onDeleteSavedQueue = { queueId ->
+                            uiScope.launch {
+                                appContainer.savedQueueRepository.deleteSavedQueue(queueId)
+                            }
+                        },
+                        onOpenEqualizer = {
+                            navController.navigate(EqualizerRoute) { launchSingleTop = true }
                         }
                     )
                 }
@@ -940,18 +1147,32 @@ private fun PersonalMusicRoot(
     homeDeleteSong?.let { song ->
         AlertDialog(
             onDismissRequest = { homeDeleteSong = null },
-            title = { Text("Remove from Library?") },
+            title = { Text("Remove Track?") },
             text = {
-                Text("Remove '${song.title}' from Personal Music? Your file on disk and listening history stay intact.")
+                Column {
+                    Text(
+                        "Choose whether to hide '${song.title}' from your library or permanently delete the audio file from device storage. Listening history stays preserved either way."
+                    )
+                }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        libraryViewModel.deleteSongFromLibrary(song.id)
-                        homeDeleteSong = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Remove") }
+                Column {
+                    OutlinedButton(
+                        onClick = {
+                            libraryViewModel.deleteSongFromLibrary(song.id)
+                            homeDeleteSong = null
+                        },
+                        modifier = Modifier.testTag("home_remove_library_only_btn")
+                    ) { Text("Remove from Library Only") }
+                    Button(
+                        onClick = {
+                            homeDeleteSong = null
+                            handlePermanentDelete(song)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("home_delete_file_permanently_btn")
+                    ) { Text("Delete Audio File Permanently") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { homeDeleteSong = null }) { Text("Cancel") }

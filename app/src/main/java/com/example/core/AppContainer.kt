@@ -12,9 +12,11 @@ import com.example.data.repository.JournalRepository
 import com.example.data.repository.LyricsRepository
 import com.example.data.repository.MusicRepository
 import com.example.data.repository.PlaylistRepository
+import com.example.data.repository.SavedQueueRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.TagRepository
 import com.example.data.scanner.MusicLibraryScanner
+import com.example.playback.AudioEffectsManager
 import com.example.playback.PlaybackController
 
 class AppContainer(context: Context) {
@@ -22,6 +24,7 @@ class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository = SettingsRepository(context)
     val musicRepository: MusicRepository = MusicRepository(database.songDao())
     val playlistRepository: PlaylistRepository = PlaylistRepository(database.playlistDao(), database.songDao(), database.listeningDao())
+    val savedQueueRepository: SavedQueueRepository = SavedQueueRepository(database.savedQueueDao(), database.songDao())
     val tagRepository: TagRepository = TagRepository(database.tagDao())
     val genreRepository: GenreRepository = GenreRepository(database.genreDao(), database.songDao())
     val lyricsRepository: LyricsRepository = LyricsRepository(context, database.lyricsDao())
@@ -40,6 +43,10 @@ class AppContainer(context: Context) {
         genreRepository = genreRepository,
         settingsRepository = settingsRepository
     )
+
+    val audioEffectsManager: AudioEffectsManager by lazy {
+        AudioEffectsManager(settingsRepository = settingsRepository)
+    }
 
     val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(
         analyticsRepository = analyticsRepository,

@@ -19,9 +19,12 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tag
@@ -29,8 +32,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -47,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.analytics.LegacyHistoryRepairPreview
 import com.example.backup.BackupPreview
 import com.example.backup.RestoreMode
 import com.example.ui.components.ThemedCard
@@ -65,12 +71,14 @@ fun SettingsScreen(
     onOpenJournal: () -> Unit = {},
     onOpenDiscovery: () -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
+    var showFolderRulesDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -282,6 +290,33 @@ fun SettingsScreen(
                     checked = state.settings.gaplessPlayback,
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(gaplessPlayback = v) } }
                 )
+                SettingSwitchRow(
+                    title = "Fade out sleep timer (5s)",
+                    subtitle = "Gently lower volume over the last 5 seconds before pausing",
+                    checked = state.settings.sleepTimerFadeOutEnabled,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(sleepTimerFadeOutEnabled = v) } }
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenEqualizer() }
+                        .padding(vertical = 8.dp)
+                        .testTag("settings_equalizer_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Equalizer & Audio Effects", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (state.settings.eqEnabled) "Active preset: ${state.settings.eqPresetName}" else "Off · 5-band EQ, Bass Boost & Loudness",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
             }
         }
 
@@ -297,11 +332,37 @@ fun SettingsScreen(
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoScanOnLaunch = v) } }
                 )
                 SettingSwitchRow(
+                    title = "Ignore .nomedia folders",
+                    subtitle = "Skip SAF directories containing a .nomedia marker file",
+                    checked = state.settings.ignoreNomediaFolders,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(ignoreNomediaFolders = v) } }
+                )
+                SettingSwitchRow(
                     title = "Show unavailable tracks",
                     subtitle = "Display tracks whose files were moved or deleted",
                     checked = state.settings.showUnavailableTracks,
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(showUnavailableTracks = v) } }
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showFolderRulesDialog = true }
+                        .padding(vertical = 8.dp)
+                        .testTag("settings_folder_rules_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.FolderOff, contentDescription = null, tint = tokens.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Folder Exclusion Rules", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${state.settings.excludedFolderPaths.size} excluded folder(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     "Ignore clips shorter than ${state.settings.minScanDurationSec}s",
@@ -363,6 +424,18 @@ fun SettingsScreen(
                     },
                     valueRange = 5f..60f
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { viewModel.inspectLegacyHistoryRepair() },
+                    shape = tokens.pillShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("repair_history_button")
+                ) {
+                    Icon(Icons.Default.Build, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Repair history (merge scrub-split plays)")
+                }
             }
         }
 
@@ -419,6 +492,86 @@ fun SettingsScreen(
             onDismiss = { viewModel.cancelBackupRestore() }
         )
     }
+
+    state.pendingHistoryRepairPreview?.let { repairPreview ->
+        HistoryRepairPreviewDialog(
+            preview = repairPreview,
+            onConfirm = { viewModel.confirmLegacyHistoryRepair() },
+            onDismiss = { viewModel.cancelLegacyHistoryRepair() }
+        )
+    }
+
+    if (showFolderRulesDialog) {
+        var newPathInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showFolderRulesDialog = false },
+            title = { Text("Folder Exclusion Rules") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Audio files in excluded folders or subfolders are skipped during scans without deleting past history.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newPathInput,
+                            onValueChange = { newPathInput = it },
+                            placeholder = { Text("e.g. Recordings/Voice") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.addExcludedFolderPath(newPathInput)
+                                newPathInput = ""
+                            },
+                            enabled = newPathInput.isNotBlank()
+                        ) {
+                            Text("Add")
+                        }
+                    }
+                    if (state.settings.excludedFolderPaths.isEmpty()) {
+                        Text(
+                            "No excluded folders configured.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    } else {
+                        state.settings.excludedFolderPaths.sorted().forEach { path ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(path, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { viewModel.removeExcludedFolderPath(path) }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Re-include $path")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.rescanLibraryNow()
+                        showFolderRulesDialog = false
+                    }
+                ) {
+                    Text("Rescan Library")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderRulesDialog = false }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -451,6 +604,7 @@ private fun BackupRestorePreviewDialog(
                 Text("• ${preview.songLyricsCount} lyrics associations", style = MaterialTheme.typography.bodySmall)
                 Text("• ${preview.journalEntriesCount} music journal entries", style = MaterialTheme.typography.bodySmall)
                 Text("• ${preview.listeningSessionsCount} listening sessions", style = MaterialTheme.typography.bodySmall)
+                Text("• ${preview.savedQueuesCount} saved queues", style = MaterialTheme.typography.bodySmall)
                 Text("• ${preview.customThemesCount} custom themes", style = MaterialTheme.typography.bodySmall)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text("Restore Mode", style = MaterialTheme.typography.titleSmall)
@@ -492,6 +646,59 @@ private fun BackupRestorePreviewDialog(
                 modifier = Modifier.testTag("confirm_restore_backup_button")
             ) {
                 Text("Restore Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun HistoryRepairPreviewDialog(
+    preview: LegacyHistoryRepairPreview,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Repair Listening History") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Merges consecutive listening sessions for the same song that were split by seeking during playback.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+                Text(
+                    "• ${preview.splitChainsFound} split play chains detected (${preview.sessionsToDeleteCount} duplicate rows removed)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "• Affected plays recomputed: ${preview.affectedPlaysCount}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "• Total sessions: ${preview.totalSessionsBefore} → ${preview.totalSessionsAfter}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tokens.primary
+                )
+                Text(
+                    "A full local v3 JSON safety backup will be created and verified automatically before any sessions are modified.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_repair_history_button")
+            ) {
+                Text("Back Up & Repair")
             }
         },
         dismissButton = {
