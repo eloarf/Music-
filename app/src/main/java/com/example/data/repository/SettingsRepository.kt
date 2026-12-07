@@ -48,6 +48,10 @@ class SettingsRepository(private val context: Context) {
         val NOW_PLAYING_ARTWORK_BACKGROUND = booleanPreferencesKey("now_playing_artwork_background")
         val HOME_SECTIONS_ORDER = stringPreferencesKey("home_sections_order")
         val HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
+        val HOME_LAYOUT_DENSITY = stringPreferencesKey("home_layout_density")
+        val HOME_PLAYLIST_CARD_COUNT = intPreferencesKey("home_playlist_card_count")
+        val HOME_GLANCE_METRICS = stringSetPreferencesKey("home_glance_metrics")
+        val HAS_SEEN_QUEUE_GESTURE_HINT = booleanPreferencesKey("has_seen_queue_gesture_hint")
         val PLAYBACK_RESUME_SNAPSHOT_JSON = stringPreferencesKey("playback_resume_snapshot_json")
     }
 
@@ -63,6 +67,11 @@ class SettingsRepository(private val context: Context) {
         val overrideStyle = prefs[Keys.NOW_PLAYING_STYLE_OVERRIDE]?.let { raw ->
             runCatching { NowPlayingStyle.valueOf(raw) }.getOrNull()
         }
+        val density = prefs[Keys.HOME_LAYOUT_DENSITY]?.let { raw ->
+            runCatching { com.example.data.model.HomeLayoutDensity.valueOf(raw) }.getOrNull()
+        } ?: com.example.data.model.HomeLayoutDensity.SPACIOUS
+        val glanceMetrics = prefs[Keys.HOME_GLANCE_METRICS]
+            ?: com.example.data.model.GlanceStatMetric.DEFAULT_NAMES
         UserSettings(
             activeThemeId = prefs[Keys.ACTIVE_THEME_ID] ?: ThemePresets.MinimalObsidian.id,
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
@@ -81,7 +90,11 @@ class SettingsRepository(private val context: Context) {
             nowPlayingStyleOverride = overrideStyle,
             nowPlayingArtworkBackground = prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] ?: false,
             homeSectionsOrder = parsedOrder,
-            hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet()
+            hiddenHomeSections = prefs[Keys.HIDDEN_HOME_SECTIONS] ?: emptySet(),
+            homeLayoutDensity = density,
+            homePlaylistCardCount = (prefs[Keys.HOME_PLAYLIST_CARD_COUNT] ?: 8).coerceIn(3, 20),
+            homeGlanceMetrics = glanceMetrics,
+            hasSeenQueueGestureHint = prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] ?: false
         )
     }
 
@@ -172,6 +185,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.NOW_PLAYING_ARTWORK_BACKGROUND] = next.nowPlayingArtworkBackground
             prefs[Keys.HOME_SECTIONS_ORDER] = next.homeSectionsOrder.joinToString(",")
             prefs[Keys.HIDDEN_HOME_SECTIONS] = next.hiddenHomeSections
+            prefs[Keys.HOME_LAYOUT_DENSITY] = next.homeLayoutDensity.name
+            prefs[Keys.HOME_PLAYLIST_CARD_COUNT] = next.homePlaylistCardCount.coerceIn(3, 20)
+            prefs[Keys.HOME_GLANCE_METRICS] = next.homeGlanceMetrics
+            prefs[Keys.HAS_SEEN_QUEUE_GESTURE_HINT] = next.hasSeenQueueGestureHint
         }
     }
 
@@ -183,6 +200,11 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON] = json.encodeToString(snapshot)
         }
+    }
+
+    val playbackResumeSnapshot: Flow<PlaybackResumeSnapshot?> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON].orEmpty()
+        if (raw.isBlank()) null else runCatching { json.decodeFromString<PlaybackResumeSnapshot>(raw) }.getOrNull()
     }
 
     suspend fun getPlaybackResumeSnapshotOnce(): PlaybackResumeSnapshot? {

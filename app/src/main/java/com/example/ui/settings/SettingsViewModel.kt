@@ -103,6 +103,39 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun exportThemePreset(context: android.content.Context, uri: Uri, theme: AppThemeConfig) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = com.example.themes.SkinCatalog.exportThemeJson(theme)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(raw.toByteArray(Charsets.UTF_8))
+                } ?: error("Unable to open destination file.")
+            }.onSuccess {
+                statusMessage.value = "Exported '${theme.name}' preset JSON."
+            }.onFailure { err ->
+                statusMessage.value = "Theme export failed: ${err.message}"
+            }
+        }
+    }
+
+    fun importThemePreset(context: android.content.Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Unable to read selected file.")
+                val imported = com.example.themes.SkinCatalog.importThemeJson(raw).getOrThrow()
+                val uniqueId = "custom_${java.util.UUID.randomUUID().toString().take(8)}"
+                val ready = imported.copy(id = uniqueId, isBuiltIn = false)
+                container.settingsRepository.saveCustomTheme(ready, selectImmediately = true)
+                ready
+            }.onSuccess { saved ->
+                statusMessage.value = "Imported & applied theme '${saved.name}'."
+            }.onFailure { err ->
+                statusMessage.value = "Could not import theme preset: ${err.message}"
+            }
+        }
+    }
+
     fun updateSettings(transform: (UserSettings) -> UserSettings) {
         viewModelScope.launch {
             container.settingsRepository.updateSettings(transform)

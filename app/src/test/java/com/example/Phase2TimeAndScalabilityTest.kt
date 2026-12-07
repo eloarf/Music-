@@ -154,7 +154,13 @@ class Phase2TimeAndScalabilityTest {
         helper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6
+            )
             .allowMainThreadQueries()
             .build()
         try {
@@ -393,8 +399,10 @@ class Phase2TimeAndScalabilityTest {
                 INSERT INTO listening_sessions (
                     songId, songTitleSnapshot, artistSnapshot, albumSnapshot, genreSnapshot,
                     sessionStart, sessionEnd, actualListenedMs, completionStatus, playbackSource,
-                    endReason, checkpointId, localDayKey, utcOffsetMinutes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    endReason, checkpointId, localDayKey, utcOffsetMinutes,
+                    isQualifiedPlay, sourceType, durationAtPlaybackMs, localStartHour, weekdayMon0,
+                    seekCount, totalSeekDistanceMs, wasInterrupted, isBackgroundPlayback, isReplayed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent()
             )
             for (i in 0 until 50_000) {
@@ -415,6 +423,16 @@ class Phase2TimeAndScalabilityTest {
                 stmt.bindNull(12)
                 stmt.bindString(13, dayKey)
                 stmt.bindLong(14, 0L)
+                stmt.bindLong(15, 1L)
+                stmt.bindString(16, ListeningSessionEntity.SOURCE_LIBRARY)
+                stmt.bindLong(17, 180_000L)
+                stmt.bindLong(18, AnalyticsTimeUtils.localHourFor(start, 0).toLong())
+                stmt.bindLong(19, AnalyticsTimeUtils.weekdayMon0For(start, 0).toLong())
+                stmt.bindLong(20, 0L)
+                stmt.bindLong(21, 0L)
+                stmt.bindLong(22, 0L)
+                stmt.bindLong(23, 0L)
+                stmt.bindLong(24, 0L)
                 stmt.executeInsert()
             }
             sqliteDb.setTransactionSuccessful()

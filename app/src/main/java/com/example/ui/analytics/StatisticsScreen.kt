@@ -86,14 +86,27 @@ private enum class GenreDistributionGranularity(val label: String) {
     YEARLY("Yearly")
 }
 
+private enum class StatsSubTab(val label: String) {
+    OVERVIEW("Overview"),
+    BEHAVIOUR("Behaviour & Routine"),
+    DISCOVERY("Discovery & Genres"),
+    COMPARISONS("Comparisons")
+}
+
 @Composable
 fun StatisticsScreen(
     viewModel: AnalyticsViewModel,
-    onOpenWrapped: () -> Unit
+    onOpenWrapped: () -> Unit,
+    onOpenArtist: ((String) -> Unit)? = null,
+    onOpenAlbum: ((String, String) -> Unit)? = null
 ) {
     val stats by viewModel.statsState.collectAsStateWithLifecycle()
+    val deepReport by viewModel.deepReportState.collectAsStateWithLifecycle()
+    val comparison by viewModel.comparisonState.collectAsStateWithLifecycle()
+    val selectedPreset by viewModel.selectedComparisonPreset.collectAsStateWithLifecycle()
     val window by viewModel.selectedWindow.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
+    var activeSubTab by rememberSaveable { mutableStateOf(StatsSubTab.OVERVIEW) }
 
     LazyColumn(
         modifier = Modifier
@@ -125,8 +138,40 @@ fun StatisticsScreen(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatsSubTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = activeSubTab == tab,
+                            onClick = { activeSubTab = tab },
+                            label = { Text(tab.label) },
+                            modifier = Modifier.testTag("stats_subtab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
             }
         }
+
+        if (activeSubTab == StatsSubTab.BEHAVIOUR) {
+            behaviourAndRoutineItems(deepReport)
+        } else if (activeSubTab == StatsSubTab.DISCOVERY) {
+            discoveryAndGenresItems(
+                report = deepReport,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist
+            )
+        } else if (activeSubTab == StatsSubTab.COMPARISONS) {
+            comparisonsItems(
+                comparison = comparison,
+                selectedPreset = selectedPreset,
+                onSelectPreset = { viewModel.selectComparisonPreset(it) },
+                onOpenArtist = onOpenArtist
+            )
+        } else {
 
         // Wrapped CTA Banner
         item {
@@ -336,7 +381,9 @@ fun StatisticsScreen(
                     key = { it.name },
                     contentType = { "top_artist" }
                 ) { artist ->
-                    ThemedCard {
+                    ThemedCard(
+                        onClick = onOpenArtist?.let { fn -> { fn(artist.name) } }
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,7 +421,10 @@ fun StatisticsScreen(
                     key = { "album_${it.name}" },
                     contentType = { "top_album" }
                 ) { album ->
-                    ThemedCard {
+                    val artistPart = album.subtitle.substringBefore(" · ").ifBlank { "Unknown Artist" }
+                    ThemedCard(
+                        onClick = onOpenAlbum?.let { fn -> { fn(album.name, artistPart) } }
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -454,6 +504,7 @@ fun StatisticsScreen(
                     )
                 }
             }
+        }
         }
     }
 }

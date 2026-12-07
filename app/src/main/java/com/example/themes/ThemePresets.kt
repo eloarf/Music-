@@ -529,5 +529,6 @@ object ThemePresets {
         allBuiltIn.filter { it.family == family }
 
     fun findBuiltIn(id: String): AppThemeConfig? =
-        allBuiltIn.firstOrNull { it.id == id }
+        SkinCatalog.allSkins.firstOrNull { it.id == id }
+            ?: allBuiltIn.firstOrNull { it.id == id }
 }

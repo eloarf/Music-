@@ -23,6 +23,14 @@ data class SongFirstPlayTuple(
     val firstPlayedMs: Long
 )
 
+data class PlaylistListeningAggregate(
+    val playlistId: Long,
+    val totalListenedMs: Long,
+    val qualifiedPlays: Int,
+    val totalSessions: Int,
+    val lastPlayedMs: Long
+)
+
 @Dao
 interface ListeningDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -117,6 +125,33 @@ interface ListeningDao {
         """
     )
     suspend fun getFirstPlayPerSongOnce(): List<SongFirstPlayTuple>
+
+    @Query(
+        """
+        SELECT sourcePlaylistId AS playlistId,
+               SUM(actualListenedMs) AS totalListenedMs,
+               SUM(CASE WHEN isQualifiedPlay = 1 OR completionStatus != 'SKIPPED' THEN 1 ELSE 0 END) AS qualifiedPlays,
+               COUNT(*) AS totalSessions,
+               MAX(sessionStart) AS lastPlayedMs
+        FROM listening_sessions
+        WHERE sourceType = 'PLAYLIST' AND sourcePlaylistId IS NOT NULL
+        GROUP BY sourcePlaylistId
+        ORDER BY totalListenedMs DESC
+        """
+    )
+    fun observePlaylistListeningAggregates(): Flow<List<PlaylistListeningAggregate>>
+
+    @Query("SELECT * FROM listening_sessions WHERE songId = :songId ORDER BY sessionStart DESC")
+    fun observeSessionsForSong(songId: Long): Flow<List<ListeningSessionEntity>>
+
+    @Query("SELECT * FROM listening_sessions WHERE songId = :songId ORDER BY sessionStart DESC")
+    suspend fun getSessionsForSongOnce(songId: Long): List<ListeningSessionEntity>
+
+    @Query("SELECT * FROM listening_sessions WHERE sourceType = 'PLAYLIST' AND sourcePlaylistId = :playlistId ORDER BY sessionStart DESC")
+    fun observeSessionsForPlaylist(playlistId: Long): Flow<List<ListeningSessionEntity>>
+
+    @Query("SELECT * FROM listening_sessions WHERE sourceType = 'PLAYLIST' AND sourcePlaylistId = :playlistId ORDER BY sessionStart DESC")
+    suspend fun getSessionsForPlaylistOnce(playlistId: Long): List<ListeningSessionEntity>
 
     @Query("SELECT * FROM listening_sessions")
     suspend fun getAllSessionsOnce(): List<ListeningSessionEntity>

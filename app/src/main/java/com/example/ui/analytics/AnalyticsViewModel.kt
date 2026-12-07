@@ -2,6 +2,9 @@ package com.example.ui.analytics
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.analytics.ComparisonPreset
+import com.example.analytics.ComparisonResult
+import com.example.analytics.DeepListeningReport
 import com.example.analytics.WrappedPeriod
 import com.example.analytics.WrappedReport
 import com.example.core.AppContainer
@@ -35,6 +38,27 @@ class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
             initialValue = ListeningStatsSummary()
         )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val deepReportState: StateFlow<DeepListeningReport> = _selectedWindow
+        .flatMapLatest { window -> container.analyticsRepository.observeDeepReport(window.days) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = DeepListeningReport()
+        )
+
+    private val _selectedComparisonPreset = MutableStateFlow(ComparisonPreset.THIS_WEEK_VS_LAST_WEEK)
+    val selectedComparisonPreset: StateFlow<ComparisonPreset> = _selectedComparisonPreset.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val comparisonState: StateFlow<ComparisonResult> = _selectedComparisonPreset
+        .flatMapLatest { preset -> container.analyticsRepository.observeComparison(preset) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ComparisonResult()
+        )
+
     val availableYears: StateFlow<List<Int>> = container.analyticsRepository
         .observeAvailableSessionYears()
         .stateIn(
@@ -66,6 +90,10 @@ class AnalyticsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun selectWindow(window: StatsWindow) {
         _selectedWindow.value = window
+    }
+
+    fun selectComparisonPreset(preset: ComparisonPreset) {
+        _selectedComparisonPreset.value = preset
     }
 
     fun refreshWrappedReport(period: WrappedPeriod) {

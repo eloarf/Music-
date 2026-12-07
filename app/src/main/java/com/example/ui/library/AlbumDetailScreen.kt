@@ -2,6 +2,7 @@ package com.example.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +53,8 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
-import com.example.ui.components.SongRowItem
+import com.example.ui.components.SongListeningHistoryDialog
+import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.TagPickerDialog
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
@@ -67,11 +69,15 @@ fun AlbumDetailScreen(
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit
+    onAddToQueue: (Song) -> Unit,
+    onOpenLyrics: (Long) -> Unit = {},
+    onOpenJournalForSong: (Song) -> Unit = {},
+    onOpenArtist: ((String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val albumSongs by viewModel.observeAlbumSongs(albumName).collectAsStateWithLifecycle(initialValue = emptyList())
     val albumDefaults by viewModel.observeAlbumDefaultGenres(albumName).collectAsStateWithLifecycle(initialValue = emptyList())
+    val albumProfile by viewModel.observeAlbumProfile(albumName).collectAsStateWithLifecycle(initialValue = null)
     val tokens = LocalPersonalThemeTokens.current
 
     var showAlbumGenresDialog by remember { mutableStateOf(false) }
@@ -80,6 +86,7 @@ fun AlbumDetailScreen(
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var historySong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
     val heroArtwork = albumSongs.firstOrNull { it.artworkPath != null }?.artworkPath
@@ -130,7 +137,14 @@ fun AlbumDetailScreen(
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(albumName, style = MaterialTheme.typography.headlineSmall)
-                            Text(artistName, style = MaterialTheme.typography.bodyMedium, color = tokens.mutedText)
+                            Text(
+                                text = artistName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (onOpenArtist != null) tokens.primary else tokens.mutedText,
+                                modifier = if (onOpenArtist != null) {
+                                    Modifier.clickable { onOpenArtist(artistName) }
+                                } else Modifier
+                            )
                             Text(
                                 "${albumSongs.size} tracks",
                                 style = MaterialTheme.typography.labelMedium,
@@ -242,6 +256,41 @@ fun AlbumDetailScreen(
                 }
             }
 
+            albumProfile?.takeIf { it.totalSessions > 0 }?.let { prof ->
+                item {
+                    ThemedCard(modifier = Modifier.testTag("album_intelligence_card")) {
+                        Text("Album Intelligence", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${prof.exploredTrackCount}/${prof.totalTracksInAlbum} tracks explored (${String.format(java.util.Locale.US, "%.0f", prof.exploredPercent)}%) · ${com.example.core.FormatUtils.formatListeningTime(prof.totalListenedMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${prof.fullAlbumSequentialRuns} sequential album run(s) · ${String.format(java.util.Locale.US, "%.0f", prof.avgCompletionPercent)}% avg completion",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                        prof.mostPlayedTrack?.let { top ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Most played: ${top.name}" + (prof.leastPlayedTrackName?.let { " · Least/unplayed: $it" } ?: ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.mutedText
+                            )
+                        }
+                        prof.longestGapDays?.let { gap ->
+                            Text(
+                                text = "Longest revisit gap: $gap day(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.mutedText
+                            )
+                        }
+                    }
+                }
+            }
+
             if (albumSongs.isEmpty()) {
                 item {
                     EmptyStateCard(
@@ -255,12 +304,14 @@ fun AlbumDetailScreen(
                     key = { _, s -> s.id },
                     contentType = { _, _ -> "song_row" }
                 ) { index, song ->
-                    SongRowItem(
+                    SwipeableSongRow(
                         song = song,
                         isCurrent = playbackState.currentSong?.id == song.id,
                         isPlaying = playbackState.isPlaying,
                         onPlayClick = { onPlaySongs(albumSongs, index, "ALBUM:$albumName") },
-                        onMoreClick = { actionSong = song }
+                        onMoreClick = { actionSong = song },
+                        onSwipeAddToQueue = { onAddToQueue(song) },
+                        onSwipePlayNext = { onPlayNext(song) }
                     )
                 }
             }
@@ -300,7 +351,25 @@ fun AlbumDetailScreen(
             onManageGenres = { genreDialogSong = freshSong },
             onManageTags = { tagDialogSong = freshSong },
             onShowDetails = { detailsSong = freshSong },
-            onDeleteFromLibrary = { deleteConfirmSong = freshSong }
+            onDeleteFromLibrary = { deleteConfirmSong = freshSong },
+            onOpenLyrics = { onOpenLyrics(freshSong.id) },
+            onPlayNow = {
+                val idx = albumSongs.indexOfFirst { it.id == freshSong.id }.coerceAtLeast(0)
+                onPlaySongs(albumSongs.ifEmpty { listOf(freshSong) }, idx, "ALBUM:$albumName")
+            },
+            onToggleFavorite = { viewModel.toggleFavorite(freshSong.id) },
+            onViewHistory = { historySong = freshSong },
+            onOpenJournal = { onOpenJournalForSong(freshSong) }
+        )
+    }
+
+    historySong?.let { target ->
+        val sessions by viewModel.observeSongHistory(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        SongListeningHistoryDialog(
+            song = target,
+            sessions = sessions,
+            playlistNamesById = state.playlistNamesById,
+            onDismiss = { historySong = null }
         )
     }
 

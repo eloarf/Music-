@@ -50,7 +50,7 @@ import com.example.genres.GenreNormalizer
         SongLyricsEntity::class,
         JournalEntryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -385,13 +385,138 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `isQualifiedPlay` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `sourceType` TEXT NOT NULL DEFAULT 'OTHER'")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `sourcePlaylistId` INTEGER")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `durationAtPlaybackMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `localStartHour` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `weekdayMon0` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `seekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `totalSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `wasInterrupted` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `isBackgroundPlayback` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `isReplayed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_listening_sessions_sourceType_sourcePlaylistId` ON `listening_sessions` (`sourceType`, `sourcePlaylistId`)"
+                )
+
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `sourceType` TEXT NOT NULL DEFAULT 'OTHER'")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `sourcePlaylistId` INTEGER")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `durationAtPlaybackMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `seekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `totalSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `isBackgroundPlayback` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `isReplayed` INTEGER NOT NULL DEFAULT 0")
+
+                val tz = TimeZone.getDefault()
+                val songDurations = mutableMapOf<Long, Long>()
+                db.query("SELECT `id`, `durationMs` FROM `songs`").use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val durIdx = cursor.getColumnIndex("durationMs")
+                    while (cursor.moveToNext()) {
+                        if (idIdx >= 0 && durIdx >= 0) {
+                            songDurations[cursor.getLong(idIdx)] = cursor.getLong(durIdx)
+                        }
+                    }
+                }
+
+                data class BackfillRow(
+                    val id: Long,
+                    val qualified: Int,
+                    val sourceType: String,
+                    val durationAtPlaybackMs: Long,
+                    val localHour: Int,
+                    val weekdayMon0: Int,
+                    val wasInterrupted: Int
+                )
+
+                val updates = mutableListOf<BackfillRow>()
+                db.query(
+                    """
+                    SELECT `id`, `songId`, `sessionStart`, `completionStatus`, `playbackSource`,
+                           `endReason`, `localDayKey`, `utcOffsetMinutes`
+                    FROM `listening_sessions`
+                    """.trimIndent()
+                ).use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val songIdIdx = cursor.getColumnIndex("songId")
+                    val startIdx = cursor.getColumnIndex("sessionStart")
+                    val statusIdx = cursor.getColumnIndex("completionStatus")
+                    val srcIdx = cursor.getColumnIndex("playbackSource")
+                    val reasonIdx = cursor.getColumnIndex("endReason")
+                    val dayKeyIdx = cursor.getColumnIndex("localDayKey")
+                    val offsetIdx = cursor.getColumnIndex("utcOffsetMinutes")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || startIdx < 0) continue
+                        val id = cursor.getLong(idIdx)
+                        val songId = if (songIdIdx >= 0 && !cursor.isNull(songIdIdx)) cursor.getLong(songIdIdx) else null
+                        val startMs = cursor.getLong(startIdx)
+                        val status = if (statusIdx >= 0) cursor.getString(statusIdx).orEmpty() else ""
+                        val srcLabel = if (srcIdx >= 0) cursor.getString(srcIdx).orEmpty() else ""
+                        val reason = if (reasonIdx >= 0) cursor.getString(reasonIdx).orEmpty() else ""
+                        val dayKey = if (dayKeyIdx >= 0) cursor.getString(dayKeyIdx).orEmpty() else ""
+                        val storedOffset = if (offsetIdx >= 0) cursor.getInt(offsetIdx) else 0
+                        val offset = if (dayKey.isNotBlank() || storedOffset != 0) {
+                            storedOffset
+                        } else {
+                            AnalyticsTimeUtils.utcOffsetMinutesFor(startMs, tz)
+                        }
+
+                        updates += BackfillRow(
+                            id = id,
+                            qualified = if (status == ListeningSessionEntity.STATUS_COMPLETED ||
+                                status == ListeningSessionEntity.STATUS_PARTIAL
+                            ) 1 else 0,
+                            sourceType = ListeningSessionEntity.inferSourceType(srcLabel),
+                            durationAtPlaybackMs = songId?.let { songDurations[it] } ?: 0L,
+                            localHour = AnalyticsTimeUtils.localHourFor(startMs, offset),
+                            weekdayMon0 = AnalyticsTimeUtils.weekdayMon0For(startMs, offset),
+                            wasInterrupted = if (reason == ListeningSessionEntity.REASON_INTERRUPTED) 1 else 0
+                        )
+                    }
+                }
+
+                updates.forEach { row ->
+                    db.execSQL(
+                        """
+                        UPDATE `listening_sessions`
+                        SET `isQualifiedPlay` = ?,
+                            `sourceType` = ?,
+                            `durationAtPlaybackMs` = ?,
+                            `localStartHour` = ?,
+                            `weekdayMon0` = ?,
+                            `wasInterrupted` = ?
+                        WHERE `id` = ?
+                        """.trimIndent(),
+                        arrayOf<Any>(
+                            row.qualified,
+                            row.sourceType,
+                            row.durationAtPlaybackMs,
+                            row.localHour,
+                            row.weekdayMon0,
+                            row.wasInterrupted,
+                            row.id
+                        )
+                    )
+                }
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6
+                )
                 .build()
         }
     }

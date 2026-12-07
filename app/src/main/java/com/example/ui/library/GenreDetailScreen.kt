@@ -55,7 +55,8 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
-import com.example.ui.components.SongRowItem
+import com.example.ui.components.SongListeningHistoryDialog
+import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.TagPickerDialog
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
@@ -74,7 +75,9 @@ fun GenreDetailScreen(
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit
+    onAddToQueue: (Song) -> Unit,
+    onOpenLyrics: (Long) -> Unit = {},
+    onOpenJournalForSong: (Song) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playCounts by viewModel.observeSongPlayCounts().collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -100,6 +103,7 @@ fun GenreDetailScreen(
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var historySong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
     val genreColor = genre?.let { Color(it.colorHex.toInt()) } ?: tokens.primary
@@ -277,14 +281,16 @@ fun GenreDetailScreen(
                     key = { _, s -> s.id },
                     contentType = { _, _ -> "song_row" }
                 ) { index, song ->
-                    SongRowItem(
+                    SwipeableSongRow(
                         song = song,
                         isCurrent = playbackState.currentSong?.id == song.id,
                         isPlaying = playbackState.isPlaying,
                         onPlayClick = {
                             onPlaySongs(sortedSongs, index, "GENRE:${genre?.name ?: "Genre"}")
                         },
-                        onMoreClick = { actionSong = song }
+                        onMoreClick = { actionSong = song },
+                        onSwipeAddToQueue = { onAddToQueue(song) },
+                        onSwipePlayNext = { onPlayNext(song) }
                     )
                 }
             }
@@ -302,7 +308,25 @@ fun GenreDetailScreen(
             onManageGenres = { genreDialogSong = freshSong },
             onManageTags = { tagDialogSong = freshSong },
             onShowDetails = { detailsSong = freshSong },
-            onDeleteFromLibrary = { deleteConfirmSong = freshSong }
+            onDeleteFromLibrary = { deleteConfirmSong = freshSong },
+            onOpenLyrics = { onOpenLyrics(freshSong.id) },
+            onPlayNow = {
+                val idx = sortedSongs.indexOfFirst { it.id == freshSong.id }.coerceAtLeast(0)
+                onPlaySongs(sortedSongs.ifEmpty { listOf(freshSong) }, idx, "GENRE:${genre?.name ?: "Genre"}")
+            },
+            onToggleFavorite = { viewModel.toggleFavorite(freshSong.id) },
+            onViewHistory = { historySong = freshSong },
+            onOpenJournal = { onOpenJournalForSong(freshSong) }
+        )
+    }
+
+    historySong?.let { target ->
+        val sessions by viewModel.observeSongHistory(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        SongListeningHistoryDialog(
+            song = target,
+            sessions = sessions,
+            playlistNamesById = state.playlistNamesById,
+            onDismiss = { historySong = null }
         )
     }
 

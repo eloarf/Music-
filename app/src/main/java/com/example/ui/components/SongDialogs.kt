@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,28 +20,37 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,9 +64,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.analytics.AnalyticsTimeUtils
 import com.example.core.FormatUtils
 import com.example.data.database.entity.JournalEntryEntity
+import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
@@ -79,7 +93,11 @@ fun SongActionBottomSheet(
     onDeleteFromLibrary: () -> Unit,
     extraPlaylistActionLabel: String? = null,
     onExtraPlaylistAction: (() -> Unit)? = null,
-    onOpenLyrics: (() -> Unit)? = null
+    onOpenLyrics: (() -> Unit)? = null,
+    onPlayNow: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onViewHistory: (() -> Unit)? = null,
+    onOpenJournal: (() -> Unit)? = null
 ) {
     val tokens = LocalPersonalThemeTokens.current
     ModalBottomSheet(
@@ -87,7 +105,11 @@ fun SongActionBottomSheet(
         containerColor = tokens.surface,
         contentColor = tokens.onSurface
     ) {
-        Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -97,29 +119,63 @@ fun SongActionBottomSheet(
                 ArtworkImage(artworkPath = song.artworkPath, title = song.title, size = 48.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(song.title, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${song.artist} · ${song.album}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedText
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = "${song.artist} · ${song.album}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (onToggleFavorite != null) {
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.testTag("sheet_favorite_header_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (song.isFavorite) "Remove from favorites" else "Add to favorites",
+                            tint = if (song.isFavorite) tokens.accent else tokens.mutedText
+                        )
+                    }
                 }
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            if (onPlayNow != null) {
+                ListItem(
+                    headlineContent = { Text("Play Now") },
+                    leadingContent = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = tokens.primary) },
+                    modifier = Modifier
+                        .clickable { onPlayNow(); onDismiss() }
+                        .testTag("sheet_play_now_btn")
+                )
+            }
             ListItem(
                 headlineContent = { Text("Play Next") },
                 leadingContent = { Icon(Icons.Default.SkipNext, contentDescription = null) },
-                modifier = Modifier.clickable { onPlayNext(); onDismiss() }
+                modifier = Modifier
+                    .clickable { onPlayNext(); onDismiss() }
+                    .testTag("sheet_play_next_btn")
             )
             ListItem(
                 headlineContent = { Text("Add to Queue") },
-                leadingContent = { Icon(Icons.Default.QueueMusic, contentDescription = null) },
-                modifier = Modifier.clickable { onAddToQueue(); onDismiss() }
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                modifier = Modifier
+                    .clickable { onAddToQueue(); onDismiss() }
+                    .testTag("sheet_add_queue_btn")
             )
             ListItem(
                 headlineContent = { Text("Add to Playlist") },
-                leadingContent = { Icon(Icons.Default.PlaylistAdd, contentDescription = null) },
-                modifier = Modifier.clickable { onDismiss(); onAddToPlaylist() }
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                modifier = Modifier
+                    .clickable { onDismiss(); onAddToPlaylist() }
+                    .testTag("sheet_add_playlist_btn")
             )
             if (extraPlaylistActionLabel != null && onExtraPlaylistAction != null) {
                 ListItem(
@@ -128,12 +184,30 @@ fun SongActionBottomSheet(
                     modifier = Modifier.clickable { onDismiss(); onExtraPlaylistAction() }
                 )
             }
+            if (onToggleFavorite != null) {
+                ListItem(
+                    headlineContent = {
+                        Text(if (song.isFavorite) "Remove from Favorites" else "Add to Favorites")
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (song.isFavorite) tokens.accent else tokens.onSurface
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable { onToggleFavorite(); onDismiss() }
+                        .testTag("sheet_favorite_btn")
+                )
+            }
             ListItem(
                 headlineContent = { Text("Genres (${song.genres.size})") },
                 supportingContent = {
                     Text(
                         if (song.genres.isEmpty()) "None assigned" else song.genres.joinToString(", ") { it.name },
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 leadingContent = { Icon(Icons.Default.Category, contentDescription = null) },
@@ -144,7 +218,9 @@ fun SongActionBottomSheet(
             ListItem(
                 headlineContent = { Text("Hashtags (${song.tags.size})") },
                 leadingContent = { Icon(Icons.Default.Tag, contentDescription = null) },
-                modifier = Modifier.clickable { onDismiss(); onManageTags() }
+                modifier = Modifier
+                    .clickable { onDismiss(); onManageTags() }
+                    .testTag("sheet_manage_tags_btn")
             )
             if (onOpenLyrics != null) {
                 ListItem(
@@ -153,6 +229,24 @@ fun SongActionBottomSheet(
                     modifier = Modifier
                         .clickable { onDismiss(); onOpenLyrics() }
                         .testTag("sheet_lyrics_btn")
+                )
+            }
+            if (onViewHistory != null) {
+                ListItem(
+                    headlineContent = { Text("View Listening History") },
+                    leadingContent = { Icon(Icons.Default.History, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable { onDismiss(); onViewHistory() }
+                        .testTag("sheet_view_history_btn")
+                )
+            }
+            if (onOpenJournal != null) {
+                ListItem(
+                    headlineContent = { Text("Journal & Memories") },
+                    leadingContent = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable { onDismiss(); onOpenJournal() }
+                        .testTag("sheet_journal_btn")
                 )
             }
             ListItem(
@@ -173,7 +267,9 @@ fun SongActionBottomSheet(
                         tint = MaterialTheme.colorScheme.error
                     )
                 },
-                modifier = Modifier.clickable { onDismiss(); onDeleteFromLibrary() }
+                modifier = Modifier
+                    .clickable { onDismiss(); onDeleteFromLibrary() }
+                    .testTag("sheet_delete_btn")
             )
         }
     }
@@ -680,4 +776,242 @@ private fun DetailRow(label: String, value: String) {
             modifier = Modifier.weight(1f)
         )
     }
+}
+
+@Composable
+fun SongListeningHistoryDialog(
+    song: Song,
+    sessions: List<ListeningSessionEntity>,
+    playlistNamesById: Map<Long, String> = emptyMap(),
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val totalMs = remember(sessions) { sessions.sumOf { it.actualListenedMs } }
+    val qualifiedCount = remember(sessions) { sessions.count { AnalyticsTimeUtils.resolvedIsQualifiedPlay(it) } }
+    val completedCount = remember(sessions) { sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED } }
+    val partialCount = remember(sessions) { sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_PARTIAL } }
+    val skippedCount = remember(sessions) { sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_SKIPPED } }
+    val replayCount = remember(sessions) { sessions.count { it.isReplayed } }
+    val seekCount = remember(sessions) { sessions.sumOf { it.seekCount } }
+    val backgroundCount = remember(sessions) { sessions.count { it.isBackgroundPlayback } }
+    val completionPct = if (sessions.isNotEmpty()) (completedCount * 100.0 / sessions.size) else 0.0
+
+    val sourcesBreakdown = remember(sessions, playlistNamesById) {
+        sessions.groupBy { s ->
+            if (s.sourceType == ListeningSessionEntity.SOURCE_PLAYLIST && s.sourcePlaylistId != null) {
+                "Playlist: ${playlistNamesById[s.sourcePlaylistId] ?: s.playbackSource.removePrefix("PLAYLIST:")}"
+            } else {
+                s.sourceType.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+        }.mapValues { (_, list) -> list.size }
+            .entries
+            .sortedByDescending { it.value }
+    }
+
+    val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Listening History", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = "${song.title} · ${song.artist}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            if (sessions.isEmpty()) {
+                Text(
+                    text = "No playback sessions recorded for this track yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.mutedText
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        Surface(
+                            shape = tokens.cardShape,
+                            color = tokens.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${sessions.size} plays ($qualifiedCount qualified)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.primary
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatListeningTime(totalMs),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "Completed: $completedCount (${"%.0f".format(completionPct)}%) · Partial: $partialCount · Skipped: $skippedCount",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedText
+                                )
+                                if (replayCount > 0 || seekCount > 0 || backgroundCount > 0) {
+                                    Text(
+                                        text = "Replays: $replayCount · Seeks: $seekCount · Background: $backgroundCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.accent
+                                    )
+                                }
+                                if (sourcesBreakdown.isNotEmpty()) {
+                                    Text(
+                                        text = "Sources: " + sourcesBreakdown.joinToString(" · ") { "${it.key} (${it.value})" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(sessions.take(60), key = { it.id }) { session ->
+                        val srcLabel = if (session.sourceType == ListeningSessionEntity.SOURCE_PLAYLIST && session.sourcePlaylistId != null) {
+                            "Playlist: ${playlistNamesById[session.sourcePlaylistId] ?: session.playbackSource.removePrefix("PLAYLIST:")}"
+                        } else {
+                            session.playbackSource
+                        }
+                        Surface(
+                            shape = tokens.cardShape,
+                            color = tokens.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dateFormatter.format(Date(session.sessionStart)),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(
+                                        text = "${session.completionStatus} · ${session.endReason} · $srcLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = FormatUtils.formatListeningTime(session.actualListenedMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("close_song_history_dialog_btn")
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+fun AddSongsToQueueDialog(
+    allSongs: List<Song>,
+    onAddSongs: (List<Song>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var query by remember { mutableStateOf("") }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+
+    val availableSongs = remember(allSongs, query) {
+        allSongs.filter { it.isAvailable }.filter { s ->
+            query.isBlank() ||
+                s.title.contains(query, ignoreCase = true) ||
+                s.artist.contains(query, ignoreCase = true) ||
+                s.album.contains(query, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Songs to Queue") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search tracks…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                    items(availableSongs, key = { it.id }) { item ->
+                        val checked = item.id in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedIds = if (isChecked) selectedIds + item.id else selectedIds - item.id
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.artist, style = MaterialTheme.typography.bodySmall, color = tokens.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedIds.isNotEmpty(),
+                onClick = {
+                    val chosen = allSongs.filter { it.id in selectedIds }
+                    onAddSongs(chosen)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("confirm_add_songs_to_queue_btn")
+            ) {
+                Text("Add (${selectedIds.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

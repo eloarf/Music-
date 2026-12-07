@@ -11,20 +11,26 @@ import kotlinx.serialization.Serializable
 
 object HomeSections {
     const val CONTINUE_LISTENING = "continue_listening"
+    const val MOST_LISTENED_PLAYLISTS = "most_listened_playlists"
     const val RECENTLY_PLAYED = "recently_played"
     const val FAVORITES = "favorites"
     const val RECENTLY_ADDED = "recently_added"
     const val MY_PLAYLISTS = "my_playlists"
+    const val GLANCE_STATS = "glance_stats"
+    const val GENRE_SHORTCUTS = "genre_shortcuts"
     const val REDISCOVER = "rediscover"
     const val RECENT_JOURNAL = "recent_journal"
     const val HASHTAG_MIXES = "hashtag_mixes"
 
     val DEFAULT_ORDER: List<String> = listOf(
         CONTINUE_LISTENING,
+        MOST_LISTENED_PLAYLISTS,
         RECENTLY_PLAYED,
         FAVORITES,
-        RECENTLY_ADDED,
         MY_PLAYLISTS,
+        RECENTLY_ADDED,
+        GLANCE_STATS,
+        GENRE_SHORTCUTS,
         REDISCOVER,
         RECENT_JOURNAL,
         HASHTAG_MIXES
@@ -32,14 +38,43 @@ object HomeSections {
 
     fun labelFor(id: String): String = when (id) {
         CONTINUE_LISTENING -> "Continue Listening"
+        MOST_LISTENED_PLAYLISTS -> "Most-Listened Playlists"
         RECENTLY_PLAYED -> "Recently Played"
-        FAVORITES -> "Favourite Songs"
+        FAVORITES -> "Favourite Music"
         RECENTLY_ADDED -> "Recently Added"
-        MY_PLAYLISTS -> "My Playlists"
-        REDISCOVER -> "Rediscover"
+        MY_PLAYLISTS -> "Your Playlists"
+        GLANCE_STATS -> "Listening at a Glance"
+        GENRE_SHORTCUTS -> "Genres & Mood Shortcuts"
+        REDISCOVER -> "Rediscover & Archive"
         RECENT_JOURNAL -> "Recent Journal Entries"
         HASHTAG_MIXES -> "Hashtag Mixes"
         else -> id
+    }
+}
+
+@Serializable
+enum class HomeLayoutDensity(val label: String) {
+    COMPACT("Compact"),
+    SPACIOUS("Spacious")
+}
+
+@Serializable
+enum class GlanceStatMetric(val label: String) {
+    TIME_TODAY("Time Today"),
+    TIME_WEEK("Time This Week"),
+    SONGS_TODAY("Songs Today"),
+    TOP_ARTIST_WEEK("Top Artist (7d)"),
+    TOP_GENRE_MONTH("Top Genre (30d)"),
+    CURRENT_STREAK("Streak"),
+    UNIQUE_SONGS_MONTH("Unique Songs (30d)");
+
+    companion object {
+        val DEFAULT_NAMES: Set<String> = setOf(
+            TIME_TODAY.name,
+            TIME_WEEK.name,
+            TOP_ARTIST_WEEK.name,
+            CURRENT_STREAK.name
+        )
     }
 }
 
@@ -123,6 +158,15 @@ data class PlaylistModel(
             ?: emptyList()
 }
 
+@Immutable
+data class PlaylistListeningStat(
+    val playlist: PlaylistModel,
+    val totalListenedMs: Long,
+    val qualifiedPlays: Int,
+    val totalSessions: Int,
+    val lastPlayedMs: Long
+)
+
 @Serializable
 enum class RepeatModePref {
     OFF, ALL, ONE
@@ -154,7 +198,11 @@ data class UserSettings(
     val nowPlayingStyleOverride: NowPlayingStyle? = null,
     val nowPlayingArtworkBackground: Boolean = false,
     val homeSectionsOrder: List<String> = HomeSections.DEFAULT_ORDER,
-    val hiddenHomeSections: Set<String> = emptySet()
+    val hiddenHomeSections: Set<String> = emptySet(),
+    val homeLayoutDensity: HomeLayoutDensity = HomeLayoutDensity.SPACIOUS,
+    val homePlaylistCardCount: Int = 8,
+    val homeGlanceMetrics: Set<String> = GlanceStatMetric.DEFAULT_NAMES,
+    val hasSeenQueueGestureHint: Boolean = false
 )
 
 @Immutable
@@ -163,7 +211,9 @@ data class PlaybackResumeSnapshot(
     val songIds: List<Long> = emptyList(),
     val currentIndex: Int = 0,
     val positionMs: Long = 0L,
-    val source: String = "LIBRARY"
+    val source: String = "LIBRARY",
+    val sourceType: String = ListeningSessionEntity.SOURCE_LIBRARY,
+    val sourcePlaylistId: Long? = null
 )
 
 @Immutable

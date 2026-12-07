@@ -20,10 +20,12 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Tracks actual elapsed listening time for the active track using monotonic clock intervals,
- * writes durable 20-second checkpoints for process-death recovery, and classifies session end reasons.
+ * writes durable 20-second checkpoints for process-death recovery, records seek/replay/background
+ * signals, and classifies session end reasons + structured playback source attribution.
  */
 class ListeningSessionTracker(
     private val analyticsRepository: AnalyticsRepository,
@@ -32,20 +34,30 @@ class ListeningSessionTracker(
     private val elapsedClockMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val checkpointIntervalMs: Long = DEFAULT_CHECKPOINT_INTERVAL_MS,
     persistenceDispatcher: CoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher(),
-    private val timeZoneProvider: () -> TimeZone = { TimeZone.getDefault() }
+    private val timeZoneProvider: () -> TimeZone = { TimeZone.getDefault() },
+    private val isBackgroundProvider: () -> Boolean = { false }
 ) {
     private val dbScope = CoroutineScope(SupervisorJob() + persistenceDispatcher)
     private val timerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var activeSong: Song? = null
     private var activeSource: String = "LIBRARY"
+    private var activeSourceType: String = ListeningSessionEntity.SOURCE_LIBRARY
+    private var activeSourcePlaylistId: Long? = null
     private var activeCheckpointId: String? = null
     private var sessionWallStartMs: Long = 0L
     private var sessionLocalDayKey: String = ""
     private var sessionUtcOffsetMinutes: Int = 0
+    private var sessionLocalStartHour: Int = 0
+    private var sessionWeekdayMon0: Int = 0
     private var accumulatedPlayMs: Long = 0L
     private var playIntervalStartElapsed: Long? = null
     private var checkpointWrittenForActiveSession: Boolean = false
+    private var activeSeekCount: Int = 0
+    private var activeTotalSeekDistanceMs: Long = 0L
+    private var activeIsBackgroundPlayback: Boolean = false
+    private var activeIsReplayed: Boolean = false
+    private val recentSessionSongTimestamps = HashMap<Long, Long>()
 
     private var periodicCheckpointJob: Job? = null
     private var pendingTransitionReason: String? = null
@@ -101,23 +113,49 @@ class ListeningSessionTracker(
     }
 
     @Synchronized
+    fun recordSeek(deltaMs: Long) {
+        if (activeSong == null) return
+        activeSeekCount += 1
+        activeTotalSeekDistanceMs += abs(deltaMs)
+    }
+
+    @Synchronized
     fun onTrackSelected(
         song: Song,
         source: String,
         isPlayingNow: Boolean,
         previousEndReason: String = ListeningSessionEntity.REASON_UNKNOWN,
-        forceNewSession: Boolean = false
+        forceNewSession: Boolean = false,
+        sourceType: String = ListeningSessionEntity.inferSourceType(source),
+        sourcePlaylistId: Long? = null,
+        isReplayedOverride: Boolean? = null
     ) {
         val previous = activeSong
+        val previousSongId = previous?.id
         if (previous != null && (previous.id != song.id || forceNewSession)) {
             flushActiveSessionInternal(endReason = previousEndReason)
         } else if (previous != null && previous.id == song.id && !forceNewSession) {
             activeSong = song
             activeSource = source
+            activeSourceType = sourceType
+            activeSourcePlaylistId = if (sourceType == ListeningSessionEntity.SOURCE_PLAYLIST) sourcePlaylistId else null
+            if (isBackgroundProvider()) activeIsBackgroundPlayback = true
             onPlayingStateChanged(isPlayingNow)
             return
         }
-        startNewSessionLocked(song = song, source = source, isPlayingNow = isPlayingNow)
+        val nowWall = wallClockMs()
+        val recentlyPlayedSame = recentSessionSongTimestamps[song.id]?.let { lastMs ->
+            (nowWall - lastMs) in 0L..REPLAY_WINDOW_MS
+        } == true
+        val replayed = isReplayedOverride ?: ((previousSongId == song.id && forceNewSession) || recentlyPlayedSame)
+        startNewSessionLocked(
+            song = song,
+            source = source,
+            sourceType = sourceType,
+            sourcePlaylistId = if (sourceType == ListeningSessionEntity.SOURCE_PLAYLIST) sourcePlaylistId else null,
+            isPlayingNow = isPlayingNow,
+            isReplayed = replayed
+        )
     }
 
     @Synchronized
@@ -125,6 +163,9 @@ class ListeningSessionTracker(
         if (activeSong == null) return
         val nowElapsed = elapsedClockMs()
         if (isPlaying) {
+            if (isBackgroundProvider()) {
+                activeIsBackgroundPlayback = true
+            }
             if (playIntervalStartElapsed == null) {
                 playIntervalStartElapsed = nowElapsed
                 schedulePeriodicCheckpointLocked()
@@ -142,13 +183,22 @@ class ListeningSessionTracker(
     fun onSeekAway(minPreviousListenedMs: Long = MIN_SESSION_MS) {
         val song = activeSong ?: return
         val source = activeSource
+        val sourceType = activeSourceType
+        val playlistId = activeSourcePlaylistId
         val wasPlaying = playIntervalStartElapsed != null
         val total = currentAccumulatedPlayMs()
         if (total < minPreviousListenedMs) {
             return
         }
         flushActiveSessionInternal(endReason = ListeningSessionEntity.REASON_SEEK_AWAY)
-        startNewSessionLocked(song = song, source = source, isPlayingNow = wasPlaying)
+        startNewSessionLocked(
+            song = song,
+            source = source,
+            sourceType = sourceType,
+            sourcePlaylistId = playlistId,
+            isPlayingNow = wasPlaying,
+            isReplayed = true
+        )
     }
 
     @Synchronized
@@ -201,6 +251,9 @@ class ListeningSessionTracker(
         val totalListenedMs = accumulatedPlayMs + running
         if (totalListenedMs < MIN_SESSION_MS) return null
 
+        if (isBackgroundProvider()) {
+            activeIsBackgroundPlayback = true
+        }
         val nowWall = wallClockMs()
         val checkpoint = ActiveSessionCheckpointEntity(
             id = ActiveSessionCheckpointEntity.SINGLETON_ID,
@@ -216,7 +269,14 @@ class ListeningSessionTracker(
             lastUpdatedWallMs = nowWall,
             playbackSource = activeSource,
             localDayKey = sessionLocalDayKey,
-            utcOffsetMinutes = sessionUtcOffsetMinutes
+            utcOffsetMinutes = sessionUtcOffsetMinutes,
+            sourceType = activeSourceType,
+            sourcePlaylistId = activeSourcePlaylistId,
+            durationAtPlaybackMs = song.durationMs,
+            seekCount = activeSeekCount,
+            totalSeekDistanceMs = activeTotalSeekDistanceMs,
+            isBackgroundPlayback = activeIsBackgroundPlayback,
+            isReplayed = activeIsReplayed
         )
         checkpointWrittenForActiveSession = true
 
@@ -233,16 +293,27 @@ class ListeningSessionTracker(
     private fun startNewSessionLocked(
         song: Song,
         source: String,
-        isPlayingNow: Boolean
+        sourceType: String,
+        sourcePlaylistId: Long?,
+        isPlayingNow: Boolean,
+        isReplayed: Boolean
     ) {
         activeSong = song
         activeSource = source
+        activeSourceType = sourceType
+        activeSourcePlaylistId = sourcePlaylistId
         activeCheckpointId = UUID.randomUUID().toString()
         sessionWallStartMs = wallClockMs()
         val tz = timeZoneProvider()
         sessionUtcOffsetMinutes = AnalyticsTimeUtils.utcOffsetMinutesFor(sessionWallStartMs, tz)
         sessionLocalDayKey = AnalyticsTimeUtils.formatLocalDayKey(sessionWallStartMs, sessionUtcOffsetMinutes)
+        sessionLocalStartHour = AnalyticsTimeUtils.localHourFor(sessionWallStartMs, sessionUtcOffsetMinutes)
+        sessionWeekdayMon0 = AnalyticsTimeUtils.weekdayMon0For(sessionWallStartMs, sessionUtcOffsetMinutes)
         accumulatedPlayMs = 0L
+        activeSeekCount = 0
+        activeTotalSeekDistanceMs = 0L
+        activeIsBackgroundPlayback = isBackgroundProvider()
+        activeIsReplayed = isReplayed
         checkpointWrittenForActiveSession = false
         playIntervalStartElapsed = if (isPlayingNow) elapsedClockMs() else null
         cancelPeriodicCheckpointLocked()
@@ -291,15 +362,27 @@ class ListeningSessionTracker(
 
         val listenedMs = accumulatedPlayMs
         val wallStart = sessionWallStartMs
-        val localDayKeySnapshot = sessionLocalDayKey.ifBlank {
-            val offset = AnalyticsTimeUtils.utcOffsetMinutesFor(wallStart, timeZoneProvider())
-            AnalyticsTimeUtils.formatLocalDayKey(wallStart, offset)
-        }
         val utcOffsetSnapshot = sessionUtcOffsetMinutes
+        val localDayKeySnapshot = sessionLocalDayKey.ifBlank {
+            AnalyticsTimeUtils.formatLocalDayKey(wallStart, utcOffsetSnapshot)
+        }
+        val localHourSnapshot = sessionLocalStartHour
+        val weekdaySnapshot = sessionWeekdayMon0
         val wallEnd = wallClockMs().coerceAtLeast(wallStart)
         val sourceSnapshot = activeSource
+        val sourceTypeSnapshot = activeSourceType
+        val playlistIdSnapshot = activeSourcePlaylistId
+        val seekCountSnapshot = activeSeekCount
+        val seekDistSnapshot = activeTotalSeekDistanceMs
+        val backgroundSnapshot = activeIsBackgroundPlayback || isBackgroundProvider()
+        val replayedSnapshot = activeIsReplayed
+        val interruptedSnapshot = endReason == ListeningSessionEntity.REASON_INTERRUPTED
 
         accumulatedPlayMs = 0L
+        activeSeekCount = 0
+        activeTotalSeekDistanceMs = 0L
+        activeIsBackgroundPlayback = false
+        activeIsReplayed = false
         activeCheckpointId = null
         checkpointWrittenForActiveSession = false
 
@@ -312,6 +395,8 @@ class ListeningSessionTracker(
             }
             return null
         }
+
+        recentSessionSongTimestamps[song.id] = wallEnd
 
         val genresSnapshot = song.genres.joinToString("; ") { it.name }
         val reachedEnd = endReason == ListeningSessionEntity.REASON_NATURAL_END
@@ -329,7 +414,14 @@ class ListeningSessionTracker(
             lastUpdatedWallMs = wallEnd,
             playbackSource = sourceSnapshot,
             localDayKey = localDayKeySnapshot,
-            utcOffsetMinutes = utcOffsetSnapshot
+            utcOffsetMinutes = utcOffsetSnapshot,
+            sourceType = sourceTypeSnapshot,
+            sourcePlaylistId = playlistIdSnapshot,
+            durationAtPlaybackMs = song.durationMs,
+            seekCount = seekCountSnapshot,
+            totalSeekDistanceMs = seekDistSnapshot,
+            isBackgroundPlayback = backgroundSnapshot,
+            isReplayed = replayedSnapshot
         )
 
         return dbScope.launch {
@@ -354,6 +446,8 @@ class ListeningSessionTracker(
                     else ->
                         ListeningSessionEntity.STATUS_SKIPPED
                 }
+                val isQualified = completionStatus == ListeningSessionEntity.STATUS_COMPLETED ||
+                    completionStatus == ListeningSessionEntity.STATUS_PARTIAL
 
                 analyticsRepository.commitSessionAndClearCheckpoint(
                     ListeningSessionEntity(
@@ -370,7 +464,18 @@ class ListeningSessionTracker(
                         endReason = endReason,
                         checkpointId = cpId,
                         localDayKey = localDayKeySnapshot,
-                        utcOffsetMinutes = utcOffsetSnapshot
+                        utcOffsetMinutes = utcOffsetSnapshot,
+                        isQualifiedPlay = isQualified,
+                        sourceType = sourceTypeSnapshot,
+                        sourcePlaylistId = playlistIdSnapshot,
+                        durationAtPlaybackMs = song.durationMs,
+                        localStartHour = localHourSnapshot,
+                        weekdayMon0 = weekdaySnapshot,
+                        seekCount = seekCountSnapshot,
+                        totalSeekDistanceMs = seekDistSnapshot,
+                        wasInterrupted = interruptedSnapshot,
+                        isBackgroundPlayback = backgroundSnapshot,
+                        isReplayed = replayedSnapshot
                     )
                 )
             }
@@ -380,5 +485,6 @@ class ListeningSessionTracker(
     companion object {
         const val MIN_SESSION_MS = 1_500L
         const val DEFAULT_CHECKPOINT_INTERVAL_MS = 20_000L
+        const val REPLAY_WINDOW_MS = 15 * 60_000L
     }
 }

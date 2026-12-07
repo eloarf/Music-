@@ -30,6 +30,24 @@ object AnalyticsTimeUtils {
         return dateKeyFromEpochDay(epochDay)
     }
 
+    fun localHourFor(epochMs: Long, utcOffsetMinutes: Int): Int {
+        val shiftedMs = epochMs + utcOffsetMinutes * 60_000L
+        val modDay = floorMod(shiftedMs, ONE_DAY_MS)
+        return (modDay / ONE_HOUR_MS).toInt().coerceIn(0, 23)
+    }
+
+    fun weekdayMon0For(epochMs: Long, utcOffsetMinutes: Int): Int {
+        val shiftedMs = epochMs + utcOffsetMinutes * 60_000L
+        val epochDay = floorDiv(shiftedMs, ONE_DAY_MS)
+        return weekdayMon0FromEpochDay(epochDay)
+    }
+
+    fun resolvedIsQualifiedPlay(session: ListeningSessionEntity): Boolean {
+        return session.isQualifiedPlay ||
+            session.completionStatus == ListeningSessionEntity.STATUS_COMPLETED ||
+            session.completionStatus == ListeningSessionEntity.STATUS_PARTIAL
+    }
+
     fun effectiveUtcOffsetMinutes(
         session: ListeningSessionEntity,
         fallbackTimeZone: TimeZone = TimeZone.getDefault()

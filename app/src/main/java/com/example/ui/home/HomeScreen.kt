@@ -23,10 +23,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Explore
@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tag
@@ -43,8 +45,11 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -52,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FormatUtils
+import com.example.data.model.GlanceStatMetric
+import com.example.data.model.HomeLayoutDensity
 import com.example.data.model.HomeSections
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
@@ -74,9 +82,12 @@ import com.example.themes.ThemeFamily
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionAndImportCard
-import com.example.ui.components.SongRowItem
+import com.example.ui.components.QueueGestureTipBanner
+import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.ThemedCard
+import com.example.ui.library.AlbumGroup
 import com.example.ui.theme.LocalPersonalThemeTokens
+import java.util.Calendar
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,14 +99,22 @@ fun HomeScreen(
     onImportFiles: () -> Unit,
     onImportFolder: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onOpenPlaylist: (Long) -> Unit,
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
+    onOpenGenre: (Long) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
     onOpenWrapped: () -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onOpenLibrary: () -> Unit,
+    onOpenSearch: () -> Unit = onOpenLibrary,
     onOpenDiscovery: () -> Unit = {},
     onOpenJournal: () -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
-    onOpenSongMore: (Song) -> Unit
+    onOpenSongMore: (Song) -> Unit,
+    onPlayNext: (Song) -> Unit = {},
+    onAddToQueue: (Song) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
@@ -106,6 +125,10 @@ fun HomeScreen(
         base.filter { it !in state.hiddenSections }
     }
 
+    val isCompact = state.layoutDensity == HomeLayoutDensity.COMPACT
+    val sectionGap = if (isCompact) (tokens.sectionSpacing * 0.72f).coerceAtLeast(10.dp) else tokens.sectionSpacing
+    val itemGap = if (isCompact) (tokens.itemSpacing * 0.75f).coerceAtLeast(6.dp) else tokens.itemSpacing
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -114,18 +137,21 @@ fun HomeScreen(
         contentPadding = PaddingValues(
             start = tokens.screenPadding,
             end = tokens.screenPadding,
-            top = 14.dp,
-            bottom = 110.dp
+            top = 12.dp,
+            bottom = 114.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacing)
+        verticalArrangement = Arrangement.spacedBy(sectionGap)
     ) {
         item {
             HomeHeroHeader(
                 trackCount = state.allAvailableSongs.size,
                 todayMs = state.todayListenedMs,
                 streakDays = state.streakDays,
+                isCompact = isCompact,
                 onShuffleAll = { viewModel.playAllShuffled() },
                 onOpenThemeStudio = onOpenThemeStudio,
+                onOpenSettings = onOpenSettings,
+                onOpenSearch = onOpenSearch,
                 onOpenWrapped = onOpenWrapped
             )
         }
@@ -202,6 +228,15 @@ fun HomeScreen(
             }
         }
 
+        if (state.allAvailableSongs.isNotEmpty() && !state.hasSeenQueueGestureHint) {
+            item(key = "home_queue_gesture_tip") {
+                QueueGestureTipBanner(
+                    visible = true,
+                    onDismiss = { viewModel.dismissQueueGestureHint() }
+                )
+            }
+        }
+
         if (state.allAvailableSongs.isEmpty()) {
             item {
                 EmptyStateCard(
@@ -218,8 +253,20 @@ fun HomeScreen(
         activeSections.forEach { sectionId ->
             when (sectionId) {
                 HomeSections.CONTINUE_LISTENING -> {
-                    state.continueListeningSong?.let { continueSong ->
+                    val activeSong = playbackState.currentSong
+                    val displaySong = activeSong ?: state.resumeSong ?: state.continueListeningSong
+                    if (displaySong != null) {
                         item(key = "section_continue") {
+                            val snap = state.resumeSnapshot
+                            val resumePosMs = if (activeSong != null) null else snap?.positionMs
+                            val durMs = displaySong.durationMs.coerceAtLeast(1L)
+                            val resumeFraction = resumePosMs?.let { (it.toFloat() / durMs).coerceIn(0f, 1f) }
+                            val queueLabel = when {
+                                activeSong != null -> "${playbackState.playbackSource} · Track ${playbackState.currentIndex + 1} of ${playbackState.queue.size.coerceAtLeast(1)}"
+                                snap != null -> "Saved Queue (${snap.songIds.size} tracks) · ${FormatUtils.formatDuration(snap.positionMs)} / ${FormatUtils.formatDuration(displaySong.durationMs)}"
+                                else -> "Last played track"
+                            }
+
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Continue Listening",
@@ -228,7 +275,14 @@ fun HomeScreen(
                                 )
                                 ThemedCard(
                                     containerColor = tokens.surfaceVariant,
-                                    onClick = { onPlaySongs(listOf(continueSong), 0, "HOME_CONTINUE") }
+                                    modifier = Modifier.testTag("home_continue_card"),
+                                    onClick = {
+                                        when {
+                                            activeSong != null -> onTogglePlayPause()
+                                            snap != null && snap.songIds.isNotEmpty() -> viewModel.resumeSavedQueue(snap)
+                                            else -> onPlaySongs(listOf(displaySong), 0, "HOME_CONTINUE")
+                                        }
+                                    }
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -236,30 +290,136 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         ArtworkImage(
-                                            artworkPath = continueSong.artworkPath,
-                                            title = continueSong.title,
-                                            size = 60.dp
+                                            artworkPath = displaySong.artworkPath,
+                                            title = displaySong.title,
+                                            size = if (isCompact) 52.dp else 62.dp,
+                                            spinWhenPlaying = activeSong != null,
+                                            isPlaying = activeSong != null && playbackState.isPlaying
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = continueSong.title,
+                                                text = displaySong.title,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${continueSong.artist} · ${continueSong.album}",
+                                                text = "${displaySong.artist} · ${displaySong.album}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = tokens.mutedText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            Text(
+                                                text = queueLabel,
+                                                style = tokens.metadataTextStyle,
+                                                color = tokens.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (resumeFraction != null && resumePosMs > 0L) {
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { resumeFraction },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(4.dp)
+                                                        .clip(tokens.pillShape),
+                                                    color = tokens.primary,
+                                                    trackColor = tokens.surface
+                                                )
+                                            }
                                         }
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Resume",
-                                            tint = tokens.primary
-                                        )
+                                        Button(
+                                            onClick = {
+                                                when {
+                                                    activeSong != null -> onTogglePlayPause()
+                                                    snap != null && snap.songIds.isNotEmpty() -> viewModel.resumeSavedQueue(snap)
+                                                    else -> onPlaySongs(listOf(displaySong), 0, "HOME_CONTINUE")
+                                                }
+                                            },
+                                            shape = tokens.pillShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Resume playback",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (activeSong != null && playbackState.isPlaying) "Pause" else "Resume")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeSections.MOST_LISTENED_PLAYLISTS -> {
+                    if (state.mostListenedPlaylists.isNotEmpty()) {
+                        item(key = "section_most_listened_playlists") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Most-Listened Playlists",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = tokens.onBackground
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(
+                                        items = state.mostListenedPlaylists,
+                                        key = { "top_pl_${it.playlist.id}" },
+                                        contentType = { "top_playlist_card" }
+                                    ) { stat ->
+                                        ThemedCard(
+                                            modifier = Modifier
+                                                .width(if (isCompact) 168.dp else 190.dp)
+                                                .testTag("home_top_playlist_${stat.playlist.id}"),
+                                            containerColor = tokens.surfaceVariant,
+                                            onClick = { onOpenPlaylist(stat.playlist.id) }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                ArtworkImage(
+                                                    artworkPath = stat.playlist.previewArtworkPath,
+                                                    title = stat.playlist.name,
+                                                    size = if (isCompact) 48.dp else 56.dp
+                                                )
+                                                IconButton(
+                                                    onClick = { viewModel.playPlaylistFromHome(stat.playlist) },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PlayArrow,
+                                                        contentDescription = "Play ${stat.playlist.name}",
+                                                        tint = tokens.primary
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = stat.playlist.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${FormatUtils.formatListeningTime(stat.totalListenedMs)} · ${stat.qualifiedPlays} plays",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${stat.playlist.songCount} tracks",
+                                                style = tokens.metadataTextStyle,
+                                                color = tokens.mutedText
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -270,13 +430,23 @@ fun HomeScreen(
                 HomeSections.RECENTLY_PLAYED -> {
                     if (state.recentlyPlayedSongs.isNotEmpty()) {
                         item(key = "section_recently_played") {
-                            HorizontalSongCarousel(
-                                title = "Recently Played",
-                                songs = state.recentlyPlayedSongs,
-                                source = "HOME_RECENTLY_PLAYED",
-                                onPlaySongs = onPlaySongs,
-                                onOpenSongMore = onOpenSongMore
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalSongCarousel(
+                                    title = "Recently Played",
+                                    songs = state.recentlyPlayedSongs,
+                                    source = "HOME_RECENTLY_PLAYED",
+                                    isCompact = isCompact,
+                                    onPlaySongs = onPlaySongs,
+                                    onOpenSongMore = onOpenSongMore
+                                )
+                                if (state.recentAlbums.isNotEmpty()) {
+                                    AlbumCarouselRow(
+                                        subtitle = "Recent Albums",
+                                        albums = state.recentAlbums,
+                                        onOpenAlbum = onOpenAlbum
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -284,14 +454,24 @@ fun HomeScreen(
                 HomeSections.FAVORITES -> {
                     if (state.favoriteSongs.isNotEmpty()) {
                         item(key = "section_favorites") {
-                            HorizontalSongCarousel(
-                                title = "Favourite Songs",
-                                songs = state.favoriteSongs,
-                                source = "HOME_FAVORITES",
-                                showRatingBadge = true,
-                                onPlaySongs = onPlaySongs,
-                                onOpenSongMore = onOpenSongMore
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalSongCarousel(
+                                    title = "Favourite Music",
+                                    songs = state.favoriteSongs,
+                                    source = "HOME_FAVORITES",
+                                    showRatingBadge = true,
+                                    isCompact = isCompact,
+                                    onPlaySongs = onPlaySongs,
+                                    onOpenSongMore = onOpenSongMore
+                                )
+                                if (state.favoriteAlbums.isNotEmpty()) {
+                                    AlbumCarouselRow(
+                                        subtitle = "Favourite Albums",
+                                        albums = state.favoriteAlbums,
+                                        onOpenAlbum = onOpenAlbum
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -299,41 +479,52 @@ fun HomeScreen(
                 HomeSections.RECENTLY_ADDED -> {
                     if (state.recentSongs.isNotEmpty()) {
                         item(key = "section_recent_header") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = when (tokens.config.family) {
-                                        ThemeFamily.EXPERIMENTAL -> "RECENT // TRACKS"
-                                        ThemeFamily.RETRO -> "SIDE A · RECENT"
-                                        else -> "Recently Added"
-                                    },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = tokens.onBackground
-                                )
-                                Text(
-                                    text = "See all",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = tokens.primary,
-                                    modifier = Modifier
-                                        .clickable(onClick = onOpenLibrary)
-                                        .padding(8.dp)
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = when (tokens.config.family) {
+                                            ThemeFamily.EXPERIMENTAL -> "RECENT // TRACKS"
+                                            ThemeFamily.RETRO -> "SIDE A · RECENT"
+                                            else -> "Recently Added"
+                                        },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = tokens.onBackground
+                                    )
+                                    Text(
+                                        text = "See all",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tokens.primary,
+                                        modifier = Modifier
+                                            .clickable(onClick = onOpenLibrary)
+                                            .padding(8.dp)
+                                    )
+                                }
+                                if (state.recentlyAddedAlbums.isNotEmpty()) {
+                                    AlbumCarouselRow(
+                                        subtitle = "Recently Added Albums",
+                                        albums = state.recentlyAddedAlbums,
+                                        onOpenAlbum = onOpenAlbum
+                                    )
+                                }
                             }
                         }
                         itemsIndexed(
-                            items = state.recentSongs.take(6),
+                            items = state.recentSongs.take(if (isCompact) 4 else 6),
                             key = { _, it -> "recent_${it.id}" },
                             contentType = { _, _ -> "song_row" }
                         ) { idx, song ->
-                            SongRowItem(
+                            SwipeableSongRow(
                                 song = song,
                                 isCurrent = playbackState.currentSong?.id == song.id,
                                 isPlaying = playbackState.isPlaying,
                                 onPlayClick = { onPlaySongs(state.recentSongs, idx, "HOME_RECENT") },
-                                onMoreClick = { onOpenSongMore(song) }
+                                onMoreClick = { onOpenSongMore(song) },
+                                onSwipeAddToQueue = { onAddToQueue(song) },
+                                onSwipePlayNext = { onPlayNext(song) }
                             )
                         }
                     }
@@ -344,7 +535,7 @@ fun HomeScreen(
                         item(key = "section_playlists") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "My Playlists",
+                                    text = "Your Playlists",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = tokens.onBackground
                                 )
@@ -355,15 +546,31 @@ fun HomeScreen(
                                         contentType = { "playlist_card" }
                                     ) { pl ->
                                         ThemedCard(
-                                            modifier = Modifier.width(164.dp),
+                                            modifier = Modifier.width(if (isCompact) 152.dp else 168.dp),
                                             onClick = { onOpenPlaylist(pl.id) }
                                         ) {
-                                            ArtworkImage(
-                                                artworkPath = pl.previewArtworkPath,
-                                                title = pl.name,
-                                                size = 56.dp
-                                            )
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                ArtworkImage(
+                                                    artworkPath = pl.previewArtworkPath,
+                                                    title = pl.name,
+                                                    size = if (isCompact) 48.dp else 56.dp
+                                                )
+                                                IconButton(
+                                                    onClick = { viewModel.playPlaylistFromHome(pl) },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PlayArrow,
+                                                        contentDescription = "Play ${pl.name}",
+                                                        tint = tokens.primary
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             Text(
                                                 text = pl.name,
                                                 style = MaterialTheme.typography.titleMedium,
@@ -386,27 +593,132 @@ fun HomeScreen(
                     }
                 }
 
+                HomeSections.GLANCE_STATS -> {
+                    if (state.visibleGlanceMetrics.isNotEmpty()) {
+                        item(key = "section_glance_stats") {
+                            GlanceStatsSection(
+                                state = state,
+                                onOpenArtist = onOpenArtist
+                            )
+                        }
+                    }
+                }
+
+                HomeSections.GENRE_SHORTCUTS -> {
+                    if (state.topGenres.isNotEmpty()) {
+                        item(key = "section_genre_shortcuts") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Genre Shortcuts",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = tokens.onBackground
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(
+                                        items = state.topGenres,
+                                        key = { "genre_${it.first.id}" },
+                                        contentType = { "genre_shortcut" }
+                                    ) { (genre, trackCount) ->
+                                        val tintColor = Color(genre.colorHex.toInt())
+                                        ThemedCard(
+                                            containerColor = tintColor.copy(alpha = 0.14f),
+                                            modifier = Modifier
+                                                .width(140.dp)
+                                                .testTag("home_genre_shortcut_${genre.id}"),
+                                            onClick = { onOpenGenre(genre.id) }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Category,
+                                                    contentDescription = null,
+                                                    tint = tintColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = genre.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "$trackCount tracks",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.mutedText
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 HomeSections.REDISCOVER -> {
-                    if (state.rediscoverSongs.isNotEmpty()) {
+                    if (state.rediscoverSongs.isNotEmpty() || state.allAvailableSongs.isNotEmpty()) {
                         item(key = "section_rediscover") {
-                            HorizontalSongCarousel(
-                                title = "Rediscover",
-                                subtitle = "Unheard lately — bring them back into rotation",
-                                songs = state.rediscoverSongs,
-                                source = "HOME_REDISCOVER",
-                                onPlaySongs = onPlaySongs,
-                                onOpenSongMore = onOpenSongMore,
-                                headerAction = {
-                                    Text(
-                                        text = "Explore",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = tokens.primary,
-                                        modifier = Modifier
-                                            .clickable(onClick = onOpenDiscovery)
-                                            .padding(6.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (state.rediscoverSongs.isNotEmpty()) {
+                                    HorizontalSongCarousel(
+                                        title = "Rediscover & Archive",
+                                        subtitle = "Unheard lately — bring them back into rotation",
+                                        songs = state.rediscoverSongs,
+                                        source = "HOME_REDISCOVER",
+                                        isCompact = isCompact,
+                                        onPlaySongs = onPlaySongs,
+                                        onOpenSongMore = onOpenSongMore,
+                                        headerAction = {
+                                            Text(
+                                                text = "Explore",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = tokens.primary,
+                                                modifier = Modifier
+                                                    .clickable(onClick = onOpenDiscovery)
+                                                    .padding(6.dp)
+                                            )
+                                        }
                                     )
                                 }
-                            )
+                                ThemedCard(
+                                    containerColor = tokens.surfaceVariant,
+                                    onClick = onOpenWrapped
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = tokens.primary
+                                            )
+                                            Column {
+                                                Text("Personal Music Wrapped", style = MaterialTheme.typography.titleSmall)
+                                                Text(
+                                                    "Explore monthly & yearly listening stories and top eras.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.mutedText
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Open",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -534,7 +846,7 @@ fun HomeScreen(
                 )
             }
             items(
-                items = state.recentSessions,
+                items = state.recentSessions.take(if (isCompact) 4 else 6),
                 key = { "sess_${it.id}" },
                 contentType = { "session_row" }
             ) { session ->
@@ -559,6 +871,7 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = FormatUtils.formatListeningTime(session.actualListenedMs),
                             style = MaterialTheme.typography.labelLarge,
@@ -574,12 +887,155 @@ fun HomeScreen(
         CustomizeHomeDashboardDialog(
             initialOrder = (state.sectionOrder + HomeSections.DEFAULT_ORDER).distinct(),
             initialHidden = state.hiddenSections,
-            onSave = { newOrder, newHidden ->
-                viewModel.updateHomeDashboard(newOrder, newHidden)
+            initialDensity = state.layoutDensity,
+            initialPlaylistCount = state.playlistCardCount,
+            initialGlanceMetrics = state.visibleGlanceMetrics,
+            onSave = { newOrder, newHidden, newDensity, newCount, newMetrics ->
+                viewModel.updateHomeDashboard(newOrder, newHidden, newDensity, newCount, newMetrics)
                 showCustomizeDialog = false
             },
             onDismiss = { showCustomizeDialog = false }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlanceStatsSection(
+    state: HomeUiState,
+    onOpenArtist: (String) -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Listening at a Glance",
+            style = MaterialTheme.typography.titleLarge,
+            color = tokens.onBackground
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (GlanceStatMetric.TIME_TODAY.name in state.visibleGlanceMetrics) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.TIME_TODAY.label,
+                    value = FormatUtils.formatListeningTime(state.todayListenedMs)
+                )
+            }
+            if (GlanceStatMetric.TIME_WEEK.name in state.visibleGlanceMetrics) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.TIME_WEEK.label,
+                    value = FormatUtils.formatListeningTime(state.weekListenedMs)
+                )
+            }
+            if (GlanceStatMetric.SONGS_TODAY.name in state.visibleGlanceMetrics) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.SONGS_TODAY.label,
+                    value = "${state.songsTodayCount}"
+                )
+            }
+            if (GlanceStatMetric.CURRENT_STREAK.name in state.visibleGlanceMetrics) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.CURRENT_STREAK.label,
+                    value = "${state.streakDays}d"
+                )
+            }
+            if (GlanceStatMetric.UNIQUE_SONGS_MONTH.name in state.visibleGlanceMetrics) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.UNIQUE_SONGS_MONTH.label,
+                    value = "${state.uniqueSongsMonthCount}"
+                )
+            }
+            if (GlanceStatMetric.TOP_ARTIST_WEEK.name in state.visibleGlanceMetrics && !state.topArtistWeek.isNullOrBlank()) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.TOP_ARTIST_WEEK.label,
+                    value = state.topArtistWeek,
+                    onClick = { onOpenArtist(state.topArtistWeek) }
+                )
+            }
+            if (GlanceStatMetric.TOP_GENRE_MONTH.name in state.visibleGlanceMetrics && !state.topGenreMonth.isNullOrBlank()) {
+                GlanceStatTile(
+                    label = GlanceStatMetric.TOP_GENRE_MONTH.label,
+                    value = state.topGenreMonth
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlanceStatTile(
+    label: String,
+    value: String,
+    onClick: (() -> Unit)? = null
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    Surface(
+        shape = tokens.cardShape,
+        color = tokens.surfaceVariant,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = tokens.primary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumCarouselRow(
+    subtitle: String,
+    albums: List<AlbumGroup>,
+    onOpenAlbum: (String, String) -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelLarge,
+            color = tokens.mutedText
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(
+                items = albums,
+                key = { "${subtitle}_${it.name}" },
+                contentType = { "album_mini_card" }
+            ) { album ->
+                ThemedCard(
+                    modifier = Modifier.width(142.dp),
+                    onClick = { onOpenAlbum(album.name, album.artist) }
+                ) {
+                    ArtworkImage(
+                        artworkPath = album.artworkPath,
+                        title = album.name,
+                        size = 64.dp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = album.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = album.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -590,6 +1046,7 @@ private fun HorizontalSongCarousel(
     songs: List<Song>,
     source: String,
     showRatingBadge: Boolean = false,
+    isCompact: Boolean = false,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
     onOpenSongMore: (Song) -> Unit,
     headerAction: (@Composable () -> Unit)? = null
@@ -616,13 +1073,13 @@ private fun HorizontalSongCarousel(
                 contentType = { _, _ -> "carousel_song" }
             ) { index, song ->
                 ThemedCard(
-                    modifier = Modifier.width(154.dp),
+                    modifier = Modifier.width(if (isCompact) 142.dp else 156.dp),
                     onClick = { onPlaySongs(songs, index, source) }
                 ) {
                     ArtworkImage(
                         artworkPath = song.artworkPath,
                         title = song.title,
-                        size = 76.dp
+                        size = if (isCompact) 64.dp else 76.dp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
@@ -680,24 +1137,169 @@ private fun HorizontalSongCarousel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomizeHomeDashboardDialog(
     initialOrder: List<String>,
     initialHidden: Set<String>,
-    onSave: (List<String>, Set<String>) -> Unit,
+    initialDensity: HomeLayoutDensity,
+    initialPlaylistCount: Int,
+    initialGlanceMetrics: Set<String>,
+    onSave: (
+        List<String>,
+        Set<String>,
+        HomeLayoutDensity,
+        Int,
+        Set<String>
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val order = remember(initialOrder) { mutableStateListOf(*initialOrder.toTypedArray()) }
     var hidden by remember(initialHidden) { mutableStateOf(initialHidden) }
+    var density by remember(initialDensity) { mutableStateOf(initialDensity) }
+    var playlistCount by remember(initialPlaylistCount) { mutableIntStateOf(initialPlaylistCount) }
+    var glanceMetrics by remember(initialGlanceMetrics) { mutableStateOf(initialGlanceMetrics) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Customize Home Dashboard") },
         text = {
             LazyColumn(
-                modifier = Modifier.height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.height(420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item {
+                    Text("Quick Layout Presets", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                order.clear(); order.addAll(HomeSections.DEFAULT_ORDER)
+                                hidden = emptySet()
+                                density = HomeLayoutDensity.SPACIOUS
+                                playlistCount = 8
+                                glanceMetrics = GlanceStatMetric.DEFAULT_NAMES
+                            },
+                            label = { Text("Balanced") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                order.clear(); order.addAll(HomeSections.DEFAULT_ORDER)
+                                hidden = setOf(
+                                    HomeSections.RECENT_JOURNAL,
+                                    HomeSections.REDISCOVER,
+                                    HomeSections.GENRE_SHORTCUTS,
+                                    HomeSections.HASHTAG_MIXES
+                                )
+                                density = HomeLayoutDensity.COMPACT
+                                playlistCount = 4
+                            },
+                            label = { Text("Minimalist") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                order.clear()
+                                order.addAll(
+                                    listOf(
+                                        HomeSections.CONTINUE_LISTENING,
+                                        HomeSections.GLANCE_STATS,
+                                        HomeSections.MOST_LISTENED_PLAYLISTS,
+                                        HomeSections.GENRE_SHORTCUTS,
+                                        HomeSections.RECENTLY_PLAYED,
+                                        HomeSections.FAVORITES,
+                                        HomeSections.MY_PLAYLISTS,
+                                        HomeSections.RECENTLY_ADDED,
+                                        HomeSections.REDISCOVER,
+                                        HomeSections.RECENT_JOURNAL,
+                                        HomeSections.HASHTAG_MIXES
+                                    )
+                                )
+                                hidden = emptySet()
+                                glanceMetrics = GlanceStatMetric.entries.map { it.name }.toSet()
+                            },
+                            label = { Text("Analytics Focus") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                order.clear()
+                                order.addAll(
+                                    listOf(
+                                        HomeSections.CONTINUE_LISTENING,
+                                        HomeSections.MOST_LISTENED_PLAYLISTS,
+                                        HomeSections.MY_PLAYLISTS,
+                                        HomeSections.FAVORITES,
+                                        HomeSections.HASHTAG_MIXES,
+                                        HomeSections.RECENTLY_PLAYED,
+                                        HomeSections.RECENTLY_ADDED,
+                                        HomeSections.GLANCE_STATS,
+                                        HomeSections.GENRE_SHORTCUTS,
+                                        HomeSections.REDISCOVER,
+                                        HomeSections.RECENT_JOURNAL
+                                    )
+                                )
+                                hidden = emptySet()
+                                playlistCount = 12
+                            },
+                            label = { Text("Playlists First") }
+                        )
+                    }
+                }
+
+                item {
+                    HorizontalDivider()
+                    Text("Layout Density", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HomeLayoutDensity.entries.forEach { d ->
+                            FilterChip(
+                                selected = density == d,
+                                onClick = { density = d },
+                                label = { Text(d.label) }
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Text("Playlist Cards Shown: $playlistCount", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(4, 8, 12, 16).forEach { count ->
+                            FilterChip(
+                                selected = playlistCount == count,
+                                onClick = { playlistCount = count },
+                                label = { Text("$count") }
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    HorizontalDivider()
+                    Text("Glance Stat Cards", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GlanceStatMetric.entries.forEach { metric ->
+                            val selected = metric.name in glanceMetrics
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    glanceMetrics = if (selected) glanceMetrics - metric.name else glanceMetrics + metric.name
+                                },
+                                label = { Text(metric.label) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                    Text("Sections Order & Visibility", style = MaterialTheme.typography.labelLarge)
+                }
+
                 items(order.indices.toList(), key = { order[it] }) { idx ->
                     val sectionId = order[idx]
                     val visible = sectionId !in hidden
@@ -743,7 +1345,11 @@ private fun CustomizeHomeDashboardDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(order.toList(), hidden) }) {
+            Button(
+                onClick = {
+                    onSave(order.toList(), hidden, density, playlistCount, glanceMetrics)
+                }
+            ) {
                 Text("Save Layout")
             }
         },
@@ -754,9 +1360,12 @@ private fun CustomizeHomeDashboardDialog(
                         order.clear()
                         order.addAll(HomeSections.DEFAULT_ORDER)
                         hidden = emptySet()
+                        density = HomeLayoutDensity.SPACIOUS
+                        playlistCount = 8
+                        glanceMetrics = GlanceStatMetric.DEFAULT_NAMES
                     }
                 ) {
-                    Text("Reset")
+                    Text("Restore Default")
                 }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
@@ -769,11 +1378,23 @@ private fun HomeHeroHeader(
     trackCount: Int,
     todayMs: Long,
     streakDays: Int,
+    isCompact: Boolean,
     onShuffleAll: () -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
     onOpenWrapped: () -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
+    val greeting = remember {
+        val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when {
+            hr < 12 -> "Good morning"
+            hr < 17 -> "Good afternoon"
+            hr < 22 -> "Good evening"
+            else -> "Late night session"
+        }
+    }
     val heroBrush = remember(
         tokens.config.family,
         tokens.primary,
@@ -809,9 +1430,9 @@ private fun HomeHeroHeader(
         Box(
             modifier = Modifier
                 .background(heroBrush)
-                .padding(tokens.cardPadding)
+                .padding(if (isCompact) 12.dp else tokens.cardPadding)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -822,11 +1443,13 @@ private fun HomeHeroHeader(
                             text = when (tokens.config.family) {
                                 ThemeFamily.EXPERIMENTAL -> "PERSONAL // MUSIC"
                                 ThemeFamily.RETRO -> "PORTABLE AUDIO DECK"
-                                ThemeFamily.PLAYFUL -> "Your Sound Playground"
-                                ThemeFamily.MINIMAL -> "Personal Music"
+                                ThemeFamily.PLAYFUL -> greeting
+                                ThemeFamily.MINIMAL -> greeting
                             },
                             style = MaterialTheme.typography.headlineMedium,
-                            color = tokens.onSurface
+                            color = tokens.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${tokens.config.name} · $trackCount local tracks",
@@ -834,18 +1457,46 @@ private fun HomeHeroHeader(
                             color = tokens.mutedText
                         )
                     }
-                    IconButton(
-                        onClick = onOpenThemeStudio,
-                        modifier = Modifier
-                            .clip(tokens.pillShape)
-                            .background(tokens.surface.copy(alpha = 0.7f))
-                            .testTag("home_theme_studio_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "Open Theme Studio",
-                            tint = tokens.primary
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = onOpenSearch,
+                            modifier = Modifier
+                                .clip(tokens.pillShape)
+                                .background(tokens.surface.copy(alpha = 0.7f))
+                                .testTag("home_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search library",
+                                tint = tokens.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenThemeStudio,
+                            modifier = Modifier
+                                .clip(tokens.pillShape)
+                                .background(tokens.surface.copy(alpha = 0.7f))
+                                .testTag("home_theme_studio_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = "Open Theme Studio",
+                                tint = tokens.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .clip(tokens.pillShape)
+                                .background(tokens.surface.copy(alpha = 0.7f))
+                                .testTag("home_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Open Settings",
+                                tint = tokens.onSurface
+                            )
+                        }
                     }
                 }
 
@@ -858,7 +1509,7 @@ private fun HomeHeroHeader(
                         shape = tokens.cardShape,
                         color = tokens.surface.copy(alpha = 0.78f)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(if (isCompact) 9.dp else 12.dp)) {
                             Text(
                                 text = "Today",
                                 style = MaterialTheme.typography.labelSmall,
@@ -877,7 +1528,7 @@ private fun HomeHeroHeader(
                         shape = tokens.cardShape,
                         color = tokens.surface.copy(alpha = 0.78f)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(if (isCompact) 9.dp else 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.LocalFireDepartment,

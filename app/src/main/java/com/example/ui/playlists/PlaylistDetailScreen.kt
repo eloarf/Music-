@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
@@ -53,14 +56,24 @@ import com.example.playback.PlaybackUiState
 import com.example.playlists.SmartPlaylistEngine
 import com.example.playlists.SmartPlaylistRuleSet
 import com.example.ui.components.AddGenresDialog
+import com.example.ui.components.DragReorderHandle
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.SmartPlaylistRuleBuilderDialog
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
-import com.example.ui.components.SongRowItem
+import com.example.ui.components.SongListeningHistoryDialog
+import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.TagPickerDialog
+import com.example.ui.components.ThemedCard
+import com.example.ui.components.rememberReorderableLazyListState
+import com.example.ui.components.reorderableItemModifier
 import com.example.ui.theme.LocalPersonalThemeTokens
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun PlaylistDetailScreen(
@@ -72,6 +85,9 @@ fun PlaylistDetailScreen(
     manualPlaylists: List<PlaylistModel>,
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onPlayPlaylist: (List<Song>, Int, Long, String) -> Unit = { list, idx, _, name ->
+        onPlaySongs(list, idx, "PLAYLIST:$name")
+    },
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onAddToPlaylist: (Long, Long) -> Unit,
@@ -80,10 +96,18 @@ fun PlaylistDetailScreen(
     onCreateCustomGenre: (String, Long) -> Unit,
     onToggleTag: (Long, String) -> Unit,
     onSaveSongMetadata: (Long, String, String, String, String, Int) -> Unit,
-    onDeleteSongFromLibrary: (Long) -> Unit
+    onDeleteSongFromLibrary: (Long) -> Unit,
+    onToggleFavorite: ((Long) -> Unit)? = null,
+    onOpenLyrics: ((Long) -> Unit)? = null,
+    onOpenJournalForSong: ((Song) -> Unit)? = null,
+    observeSongHistory: (Long) -> Flow<List<ListeningSessionEntity>> = { flowOf(emptyList()) },
+    playlistNamesById: Map<Long, String> = emptyMap()
 ) {
     val playlist by viewModel.observePlaylist(playlistId).collectAsStateWithLifecycle(initialValue = null)
     val songs by viewModel.observePlaylistSongs(playlistId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val playlistProfile by viewModel.observePlaylistProfile(playlistId).collectAsStateWithLifecycle(
+        initialValue = com.example.analytics.PlaylistIntelligenceProfile(playlistId = playlistId)
+    )
     val tokens = LocalPersonalThemeTokens.current
 
     var sortMenuOpen by remember { mutableStateOf(false) }
@@ -94,6 +118,7 @@ fun PlaylistDetailScreen(
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var historySong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
     val pl = playlist
@@ -178,7 +203,13 @@ fun PlaylistDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = { onPlaySongs(songs, 0, "PLAYLIST:${pl?.name ?: "Playlist"}") },
+                    onClick = {
+                        if (pl != null) {
+                            onPlayPlaylist(songs, 0, pl.id, pl.name)
+                        } else {
+                            onPlaySongs(songs, 0, "PLAYLIST:Playlist")
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     shape = tokens.pillShape,
                     colors = ButtonDefaults.buttonColors(
@@ -191,7 +222,14 @@ fun PlaylistDetailScreen(
                     Text("Play All")
                 }
                 OutlinedButton(
-                    onClick = { onPlaySongs(songs.shuffled(), 0, "PLAYLIST:${pl?.name ?: "Playlist"}") },
+                    onClick = {
+                        val shuffled = songs.shuffled()
+                        if (pl != null) {
+                            onPlayPlaylist(shuffled, 0, pl.id, pl.name)
+                        } else {
+                            onPlaySongs(shuffled, 0, "PLAYLIST:Playlist")
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     shape = tokens.pillShape
                 ) {
@@ -202,7 +240,10 @@ fun PlaylistDetailScreen(
             }
         }
 
+        val listState = rememberLazyListState()
+        val reorderState = rememberReorderableLazyListState(listState = listState, headerItemCount = 0)
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = tokens.screenPadding,
@@ -212,6 +253,42 @@ fun PlaylistDetailScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
         ) {
+            if (playlistProfile.totalSessions > 0) {
+                item(key = "playlist_intelligence_card") {
+                    val dateFmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
+                    ThemedCard(containerColor = tokens.surfaceVariant) {
+                        Text("Playlist Listening Stats", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Strictly tracked from plays started inside this playlist",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedText
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${com.example.core.FormatUtils.formatListeningTime(playlistProfile.totalListenedMs)} · ${playlistProfile.qualifiedPlays} qualified plays · ${playlistProfile.activeDaysCount} active day(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.primary
+                        )
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%.0f%% completion · %.0f%% skip rate",
+                                playlistProfile.completionRatePercent,
+                                playlistProfile.skipRatePercent
+                            ) + (playlistProfile.lastPlayedMs?.let { " · Last played ${dateFmt.format(Date(it))}" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedText
+                        )
+                        playlistProfile.topTrack?.let { top ->
+                            Text(
+                                text = "Top in playlist: ${top.name} (${top.playCount} plays)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.onSurface
+                            )
+                        }
+                    }
+                }
+            }
             if (songs.isEmpty()) {
                 item {
                     EmptyStateCard(
@@ -231,13 +308,38 @@ fun PlaylistDetailScreen(
                     key = { _, s -> s.id },
                     contentType = { _, _ -> "song_row" }
                 ) { index, song ->
-                    Column {
-                        SongRowItem(
+                    Column(
+                        modifier = Modifier.then(Modifier.reorderableItemModifier(reorderState, song.id))
+                    ) {
+                        SwipeableSongRow(
                             song = song,
                             isCurrent = playbackState.currentSong?.id == song.id,
                             isPlaying = playbackState.isPlaying,
-                            onPlayClick = { onPlaySongs(songs, index, "PLAYLIST:${pl?.name ?: "Playlist"}") },
-                            onMoreClick = { actionSong = song }
+                            onPlayClick = {
+                                if (pl != null) {
+                                    onPlayPlaylist(songs, index, pl.id, pl.name)
+                                } else {
+                                    onPlaySongs(songs, index, "PLAYLIST:Playlist")
+                                }
+                            },
+                            onMoreClick = { actionSong = song },
+                            onSwipeAddToQueue = { onAddToQueue(song) },
+                            onSwipePlayNext = { onPlayNext(song) },
+                            trailingPrefix = if (isManualCustomOrder) {
+                                {
+                                    DragReorderHandle(
+                                        state = reorderState,
+                                        itemKey = song.id,
+                                        index = index,
+                                        itemCount = songs.size,
+                                        onMove = { from, to ->
+                                            viewModel.moveSongInPlaylist(playlistId, songs, from, to)
+                                        },
+                                        contentDescription = "Drag to reorder ${song.title}",
+                                        testTag = "playlist_drag_handle_${song.id}"
+                                    )
+                                }
+                            } else null
                         )
                         if (isManualCustomOrder) {
                             Row(
@@ -285,7 +387,29 @@ fun PlaylistDetailScreen(
             extraPlaylistActionLabel = if (isManual) "Remove from This Playlist" else null,
             onExtraPlaylistAction = if (isManual) {
                 { viewModel.removeSongFromPlaylist(playlistId, freshSong.id) }
-            } else null
+            } else null,
+            onOpenLyrics = onOpenLyrics?.let { fn -> { fn(freshSong.id) } },
+            onPlayNow = {
+                val idx = songs.indexOfFirst { it.id == freshSong.id }.coerceAtLeast(0)
+                if (pl != null) {
+                    onPlayPlaylist(songs.ifEmpty { listOf(freshSong) }, idx, pl.id, pl.name)
+                } else {
+                    onPlaySongs(songs.ifEmpty { listOf(freshSong) }, idx, "PLAYLIST:Playlist")
+                }
+            },
+            onToggleFavorite = onToggleFavorite?.let { fn -> { fn(freshSong.id) } },
+            onViewHistory = { historySong = freshSong },
+            onOpenJournal = onOpenJournalForSong?.let { fn -> { fn(freshSong) } }
+        )
+    }
+
+    historySong?.let { target ->
+        val sessions by observeSongHistory(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        SongListeningHistoryDialog(
+            song = target,
+            sessions = sessions,
+            playlistNamesById = playlistNamesById,
+            onDismiss = { historySong = null }
         )
     }
 

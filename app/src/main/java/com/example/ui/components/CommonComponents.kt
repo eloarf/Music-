@@ -86,27 +86,12 @@ fun ThemedCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val tokens = LocalPersonalThemeTokens.current
-    val bg = containerColor ?: tokens.surface
-    val border = if (tokens.cardBorderWidth > 0.dp) {
-        BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor)
-    } else null
-
-    Surface(
-        modifier = modifier.then(
-            if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
-        ),
-        shape = tokens.cardShape,
-        color = bg,
-        contentColor = tokens.onSurface,
-        border = border,
-        shadowElevation = tokens.cardElevation
-    ) {
-        Column(
-            modifier = Modifier.padding(tokens.cardPadding),
-            content = content
-        )
-    }
+    SkinThemedSurface(
+        modifier = modifier,
+        containerColor = containerColor,
+        onClick = onClick,
+        content = content
+    )
 }
 
 @Composable
@@ -122,6 +107,9 @@ fun ArtworkImage(
     val tokens = LocalPersonalThemeTokens.current
     val shape = overrideShape ?: tokens.artworkShape
     val isTilted = tokens.config.artworkPresentation == ArtworkPresentation.TILTING_STACK && overrideShape == null
+    val allowSpin = spinWhenPlaying && isPlaying &&
+        !tokens.motionConfig.reducedMotion &&
+        tokens.motionConfig.vinylSpinEnabled
     val context = LocalContext.current
     val targetPx = with(LocalDensity.current) { size.toPx().roundToInt().coerceIn(64, 1080) }
 
@@ -148,8 +136,10 @@ fun ArtworkImage(
         )
     }
 
-    val borderWidth = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 1.5.dp else 0.5.dp
-    val borderColor = remember(tokens.onSurface) { tokens.onSurface.copy(alpha = 0.14f) }
+    val borderWidth = if (tokens.config.family == ThemeFamily.EXPERIMENTAL || tokens.componentStyle.cutCorners) 1.5.dp else 0.75.dp
+    val borderColor = remember(tokens.cardBorderColor, tokens.onSurface) {
+        tokens.cardBorderColor.copy(alpha = 0.45f)
+    }
 
     Box(modifier = modifier.size(size)) {
         if (isTilted) {
@@ -161,7 +151,7 @@ fun ArtworkImage(
                     .background(tokens.accent.copy(alpha = 0.45f))
             )
         }
-        val spinModifier = if (spinWhenPlaying && isPlaying) {
+        val spinModifier = if (allowSpin) {
             val infiniteTransition = rememberInfiniteTransition(label = "art_spin")
             val angle by infiniteTransition.animateFloat(
                 initialValue = 0f,
@@ -232,7 +222,8 @@ fun SongRowItem(
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    trailingPrefix: (@Composable () -> Unit)? = null
 ) {
     val tokens = LocalPersonalThemeTokens.current
     val rowBg = when {
@@ -244,7 +235,7 @@ fun SongRowItem(
     val border = if (isSelected || isCurrent) {
         BorderStroke(1.5.dp, tokens.primary)
     } else if (tokens.cardBorderWidth > 0.dp) {
-        BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor)
+        BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor.copy(alpha = 0.55f))
     } else null
 
     Surface(
@@ -273,6 +264,10 @@ fun SongRowItem(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (trailingPrefix != null) {
+                trailingPrefix()
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             if (selectionMode) {
                 androidx.compose.material3.Checkbox(
                     checked = isSelected,
@@ -293,7 +288,7 @@ fun SongRowItem(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = song.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = tokens.songTitleTextStyle,
                         color = if (song.isAvailable) {
                             if (isCurrent) tokens.primary else tokens.onSurface
                         } else {
@@ -316,7 +311,7 @@ fun SongRowItem(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "${song.artist} · ${song.album}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = tokens.artistTextStyle,
                     color = tokens.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -330,7 +325,7 @@ fun SongRowItem(
                         if (!song.isAvailable) {
                             Text(
                                 text = "UNAVAILABLE",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = tokens.metadataTextStyle,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Bold
                             )
@@ -348,7 +343,7 @@ fun SongRowItem(
                             ) {
                                 Text(
                                     text = genre.name,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = tokens.metadataTextStyle,
                                     color = tokens.onSurface
                                 )
                             }
@@ -356,7 +351,7 @@ fun SongRowItem(
                         if (song.genres.size > 2) {
                             Text(
                                 text = "+${song.genres.size - 2}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = tokens.metadataTextStyle,
                                 color = tokens.mutedText
                             )
                         }
@@ -369,7 +364,7 @@ fun SongRowItem(
                             ) {
                                 Text(
                                     text = "#${tag.name}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = tokens.metadataTextStyle,
                                     color = tokens.onSurface
                                 )
                             }
@@ -381,12 +376,12 @@ fun SongRowItem(
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = FormatUtils.formatDuration(song.durationMs),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = tokens.numericTextStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                     color = tokens.mutedText
                 )
                 Text(
                     text = song.audioFormat,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = tokens.metadataTextStyle,
                     color = tokens.accent
                 )
             }
@@ -417,79 +412,126 @@ fun PersistentMiniPlayer(
 ) {
     val song = playbackState.currentSong ?: return
     val tokens = LocalPersonalThemeTokens.current
+    val miniStyle = tokens.componentStyle.miniPlayerStyle
 
-    Surface(
+    val containerShape: Shape = when (miniStyle) {
+        com.example.themes.MiniPlayerStyle.GLOW_PILL -> androidx.compose.foundation.shape.RoundedCornerShape(32.dp)
+        com.example.themes.MiniPlayerStyle.TAPE_STRIP,
+        com.example.themes.MiniPlayerStyle.CHROME_BAR,
+        com.example.themes.MiniPlayerStyle.BRUTAL_BAR -> tokens.buttonShape
+        com.example.themes.MiniPlayerStyle.FLOATING_CARD -> tokens.cardShape
+    }
+    val borderStroke = when (miniStyle) {
+        com.example.themes.MiniPlayerStyle.BRUTAL_BAR -> BorderStroke(2.dp, tokens.primary)
+        com.example.themes.MiniPlayerStyle.CHROME_BAR -> BorderStroke(1.5.dp, tokens.secondary)
+        com.example.themes.MiniPlayerStyle.TAPE_STRIP -> BorderStroke(1.5.dp, tokens.cardBorderColor)
+        com.example.themes.MiniPlayerStyle.GLOW_PILL -> BorderStroke(1.25.dp, tokens.primary.copy(alpha = 0.65f))
+        com.example.themes.MiniPlayerStyle.FLOATING_CARD -> BorderStroke(1.dp, tokens.primary.copy(alpha = 0.45f))
+    }
+    val containerColor = when (miniStyle) {
+        com.example.themes.MiniPlayerStyle.CHROME_BAR -> tokens.surface
+        com.example.themes.MiniPlayerStyle.TAPE_STRIP -> tokens.surfaceVariant
+        else -> tokens.surfaceVariant
+    }
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
-            .testTag("persistent_mini_player")
-            .clickable(onClick = onOpenNowPlaying),
-        shape = tokens.cardShape,
-        color = tokens.surfaceVariant,
-        border = BorderStroke(
-            width = if (tokens.config.family == ThemeFamily.EXPERIMENTAL) 2.dp else 1.dp,
-            color = tokens.primary.copy(alpha = 0.45f)
-        ),
-        shadowElevation = 6.dp
     ) {
-        Column {
-            Row(
+        if (miniStyle == com.example.themes.MiniPlayerStyle.BRUTAL_BAR) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ArtworkImage(
-                    artworkPath = song.artworkPath,
-                    title = song.title,
-                    size = 42.dp,
-                    spinWhenPlaying = true,
-                    isPlaying = playbackState.isPlaying
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = tokens.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = song.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.testTag("mini_player_play_pause")
-                ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                        tint = tokens.primary
-                    )
-                }
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.testTag("mini_player_next")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next track",
-                        tint = tokens.onSurface
-                    )
-                }
-            }
-            MiniPlayerProgressBar(
-                progressFlow = progressFlow,
-                fallbackDurationMs = playbackState.durationMs,
-                primaryColor = tokens.primary,
-                trackColor = tokens.onSurface.copy(alpha = 0.12f)
+                    .matchParentSize()
+                    .offset(x = 3.dp, y = 3.dp)
+                    .clip(containerShape)
+                    .background(tokens.accent)
             )
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("persistent_mini_player")
+                .clickable(onClick = onOpenNowPlaying),
+            shape = containerShape,
+            color = containerColor,
+            border = borderStroke,
+            shadowElevation = if (miniStyle == com.example.themes.MiniPlayerStyle.BRUTAL_BAR) 0.dp else 6.dp
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtworkImage(
+                        artworkPath = song.artworkPath,
+                        title = song.title,
+                        size = 42.dp,
+                        spinWhenPlaying = true,
+                        isPlaying = playbackState.isPlaying
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (miniStyle == com.example.themes.MiniPlayerStyle.CHROME_BAR ||
+                            miniStyle == com.example.themes.MiniPlayerStyle.TAPE_STRIP
+                        ) {
+                            Text(
+                                text = if (miniStyle == com.example.themes.MiniPlayerStyle.CHROME_BAR) {
+                                    if (playbackState.isPlaying) "LCD // PLAYING" else "LCD // PAUSED"
+                                } else {
+                                    "DECK A · ${playbackState.playbackSource}"
+                                },
+                                style = tokens.metadataTextStyle,
+                                color = tokens.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = song.title,
+                            style = tokens.songTitleTextStyle.copy(fontSize = MaterialTheme.typography.titleSmall.fontSize),
+                            color = tokens.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = song.artist,
+                            style = tokens.artistTextStyle,
+                            color = tokens.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("mini_player_play_pause")
+                    ) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                            tint = tokens.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.testTag("mini_player_next")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Next track",
+                            tint = tokens.onSurface
+                        )
+                    }
+                }
+                MiniPlayerProgressBar(
+                    progressFlow = progressFlow,
+                    fallbackDurationMs = playbackState.durationMs,
+                    primaryColor = tokens.primary,
+                    trackColor = tokens.onSurface.copy(alpha = 0.12f)
+                )
+            }
         }
     }
 }

@@ -397,16 +397,29 @@ class BackupManager(
                 val key = "${session.sessionStart}_${session.songTitleSnapshot}"
                 if (mode == RestoreMode.REPLACE || key !in existingSessions) {
                     val mappedSongId = session.songId?.let { oldIdToNewSongId[it] }
+                    val mappedPlaylistId = session.sourcePlaylistId?.let { oldPlaylistIdToNewId[it] }
+                    val resolvedSourceType = session.sourceType.takeIf {
+                        it.isNotBlank() && it != ListeningSessionEntity.SOURCE_OTHER
+                    } ?: ListeningSessionEntity.inferSourceType(session.playbackSource)
                     val normalizedReason = session.endReason.ifBlank { ListeningSessionEntity.REASON_UNKNOWN }
                     val normalizedOffset = com.example.analytics.AnalyticsTimeUtils.effectiveUtcOffsetMinutes(session)
                     val normalizedDayKey = com.example.analytics.AnalyticsTimeUtils.resolvedLocalDayKey(session)
+                    val normalizedHour = com.example.analytics.AnalyticsTimeUtils.localHourFor(session.sessionStart, normalizedOffset)
+                    val normalizedWeekday = com.example.analytics.AnalyticsTimeUtils.weekdayMon0For(session.sessionStart, normalizedOffset)
+                    val normalizedQualified = com.example.analytics.AnalyticsTimeUtils.resolvedIsQualifiedPlay(session)
                     val insertedId = database.listeningDao().insertSessionIfAbsent(
                         session.copy(
                             id = 0L,
                             songId = mappedSongId,
                             endReason = normalizedReason,
                             localDayKey = normalizedDayKey,
-                            utcOffsetMinutes = normalizedOffset
+                            utcOffsetMinutes = normalizedOffset,
+                            isQualifiedPlay = normalizedQualified,
+                            sourceType = resolvedSourceType,
+                            sourcePlaylistId = mappedPlaylistId,
+                            localStartHour = normalizedHour,
+                            weekdayMon0 = normalizedWeekday,
+                            wasInterrupted = session.wasInterrupted || normalizedReason == ListeningSessionEntity.REASON_INTERRUPTED
                         )
                     )
                     if (insertedId != -1L) {

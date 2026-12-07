@@ -33,6 +33,9 @@ data class PlaylistDetailRoute(val playlistId: Long)
 data class AlbumDetailRoute(val albumName: String, val artistName: String)
 
 @Serializable
+data class ArtistDetailRoute(val artistName: String)
+
+@Serializable
 object TagManagerRoute
 
 @Serializable

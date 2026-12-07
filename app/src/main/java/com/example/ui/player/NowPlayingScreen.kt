@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,11 +31,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
@@ -66,6 +69,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -111,9 +115,13 @@ import com.example.playback.PlaybackUiState
 import com.example.themes.NowPlayingStyle
 import com.example.themes.PlaybackControlStyle
 import com.example.ui.components.AddGenresDialog
+import com.example.ui.components.AddSongsToQueueDialog
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.DragReorderHandle
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.TagPickerDialog
+import com.example.ui.components.rememberReorderableLazyListState
+import com.example.ui.components.reorderableItemModifier
 import com.example.ui.theme.LocalPersonalThemeTokens
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -151,7 +159,11 @@ fun NowPlayingScreen(
     artworkBackgroundEnabled: Boolean = false,
     onToggleArtworkBackground: (Boolean) -> Unit = {},
     onToggleFavorite: (Long) -> Unit = {},
-    onSetRating: (Long, Int) -> Unit = { _, _ -> }
+    onSetRating: (Long, Int) -> Unit = { _, _ -> },
+    allAvailableSongs: List<Song> = emptyList(),
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onClearUpcomingQueue: () -> Unit = {},
+    onAddSongsToQueue: (List<Song>) -> Unit = {}
 ) {
     val baseTokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
@@ -206,6 +218,7 @@ fun NowPlayingScreen(
     val activeStyle = styleOverride ?: baseTokens.config.nowPlayingStyle
 
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showAddToQueueDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
@@ -760,37 +773,98 @@ fun NowPlayingScreen(
         val dialogTokens = tokens
 
     if (showQueueSheet) {
+        val queueListState = rememberLazyListState()
+        val reorderState = rememberReorderableLazyListState(listState = queueListState, headerItemCount = 0)
+        val remainingDurationMs = remember(playbackState.queue, playbackState.currentIndex) {
+            val start = playbackState.currentIndex.coerceAtLeast(0)
+            playbackState.queue.drop(start).sumOf { it.durationMs }
+        }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             containerColor = tokens.surface,
             contentColor = tokens.onSurface
         ) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = "Playback Queue (${playbackState.queue.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
-                LazyColumn(modifier = Modifier.height(340.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Playback Queue (${playbackState.queue.size})",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = "${playbackState.playbackSource} · ${FormatUtils.formatDuration(remainingDurationMs)} remaining",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (allAvailableSongs.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { showAddToQueueDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = tokens.pillShape,
+                                modifier = Modifier.testTag("queue_add_songs_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
+                        if (playbackState.currentIndex < playbackState.queue.lastIndex) {
+                            TextButton(
+                                onClick = onClearUpcomingQueue,
+                                modifier = Modifier.testTag("queue_clear_upcoming_btn")
+                            ) {
+                                Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(bottom = 4.dp))
+                LazyColumn(
+                    state = queueListState,
+                    modifier = Modifier.height(360.dp)
+                ) {
                     itemsIndexed(
                         items = playbackState.queue,
                         key = { index, qSong -> "${index}_${qSong.id}" },
                         contentType = { _, _ -> "queue_song" }
                     ) { index, qSong ->
                         val active = index == playbackState.currentIndex
+                        val itemKey = "${index}_${qSong.id}"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (active) tokens.primary.copy(alpha = 0.12f) else Color.Transparent)
+                                .then(Modifier.reorderableItemModifier(reorderState, itemKey))
+                                .background(if (active) tokens.primary.copy(alpha = 0.14f) else tokens.surface)
                                 .clickable { onJumpToQueueIndex(index) }
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            DragReorderHandle(
+                                state = reorderState,
+                                itemKey = itemKey,
+                                index = index,
+                                itemCount = playbackState.queue.size,
+                                onMove = onMoveQueueItem,
+                                contentDescription = "Drag to reorder ${qSong.title}",
+                                testTag = "queue_drag_handle_$index"
+                            )
                             Text(
                                 text = "${index + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) tokens.primary else tokens.mutedText,
-                                modifier = Modifier.width(28.dp)
+                                modifier = Modifier.width(24.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -801,14 +875,17 @@ fun NowPlayingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    qSong.artist,
+                                    "${qSong.artist} · ${FormatUtils.formatDuration(qSong.durationMs)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onRemoveFromQueue(index) }) {
+                            IconButton(
+                                onClick = { onRemoveFromQueue(index) },
+                                modifier = Modifier.testTag("queue_remove_$index")
+                            ) {
                                 Icon(Icons.Default.Close, contentDescription = "Remove from queue")
                             }
                         }
@@ -816,6 +893,14 @@ fun NowPlayingScreen(
                 }
             }
         }
+    }
+
+    if (showAddToQueueDialog) {
+        AddSongsToQueueDialog(
+            allSongs = allAvailableSongs,
+            onAddSongs = onAddSongsToQueue,
+            onDismiss = { showAddToQueueDialog = false }
+        )
     }
 
     if (showSpeedDialog) {
@@ -984,7 +1069,7 @@ private fun NowPlayingScrubber(
     var sliderPos by remember { mutableFloatStateOf(0f) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Slider(
+        com.example.ui.components.SkinSlider(
             value = if (isSeeking) sliderPos else prog.positionMs.toFloat().coerceIn(0f, maxDur.toFloat()),
             onValueChange = {
                 isSeeking = true
@@ -995,11 +1080,6 @@ private fun NowPlayingScrubber(
                 onSeekTo(sliderPos.toLong())
             },
             valueRange = 0f..maxDur.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = tokens.primary,
-                activeTrackColor = tokens.primary,
-                inactiveTrackColor = tokens.onSurface.copy(alpha = 0.18f)
-            ),
             modifier = Modifier.testTag("now_playing_slider")
         )
 
@@ -1029,7 +1109,10 @@ private fun CassetteDeckVisualizer(
     durationMs: Long
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    val activeAngle: Float = if (isPlaying) {
+    val spinReels = isPlaying &&
+        !tokens.motionConfig.reducedMotion &&
+        tokens.motionConfig.cassetteReelSpinEnabled
+    val activeAngle: Float = if (spinReels) {
         val inf = rememberInfiniteTransition(label = "cassette_spin")
         val reelAngle by inf.animateFloat(
             initialValue = 0f,

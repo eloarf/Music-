@@ -560,17 +560,134 @@ class AnalyticsRepository(
         }.flowOn(Dispatchers.Default)
     }
 
-    suspend fun recordSession(session: ListeningSessionEntity) {
+    fun observeAllSessions(): Flow<List<ListeningSessionEntity>> =
+        listeningDao.observeAllSessions()
+
+    fun observeDeepReport(daysWindow: Int? = null): Flow<com.example.analytics.DeepListeningReport> {
+        val windowCutoff = daysWindow?.let { FormatUtils.startOfDaysAgoMillis(it - 1) }
+        val windowFlow = if (windowCutoff != null) {
+            listeningDao.observeSessionsSince(windowCutoff)
+        } else {
+            listeningDao.observeAllSessions()
+        }
+        return combine(
+            windowFlow,
+            listeningDao.observeAllSessions(),
+            songDao.observeAllSongsWithRelations(),
+            genreDao.observeAllGenres()
+        ) { windowSessions, allSessions, songsWithRelations, allGenres ->
+            val songsById = songsWithRelations.associateBy { it.song.id }
+            val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
+            com.example.analytics.DeepListeningIntelligenceEngine.buildDeepReport(
+                windowSessions = windowSessions,
+                allSessions = allSessions,
+                songsById = songsById,
+                genreColorsByNormalized = genreColorMap
+            )
+        }.flowOn(Dispatchers.Default)
+    }
+
+    fun observeComparison(
+        preset: com.example.analytics.ComparisonPreset
+    ): Flow<com.example.analytics.ComparisonResult> = combine(
+        listeningDao.observeAllSessions(),
+        songDao.observeAllSongsWithRelations(),
+        genreDao.observeAllGenres()
+    ) { allSessions, songsWithRelations, allGenres ->
+        val songsById = songsWithRelations.associateBy { it.song.id }
+        val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
+        com.example.analytics.DeepListeningIntelligenceEngine.computeComparison(
+            preset = preset,
+            allSessions = allSessions,
+            songsById = songsById,
+            genreColorsByNormalized = genreColorMap
+        )
+    }.flowOn(Dispatchers.Default)
+
+    fun observeArtistProfile(
+        artistName: String
+    ): Flow<com.example.analytics.ArtistIntelligenceProfile?> = combine(
+        listeningDao.observeAllSessions(),
+        songDao.observeAllSongsWithRelations()
+    ) { allSessions, songsWithRelations ->
+        val songsById = songsWithRelations.associateBy { it.song.id }
+        com.example.analytics.DeepListeningIntelligenceEngine.computeArtistProfile(
+            artistName = artistName,
+            allSessions = allSessions,
+            songsById = songsById
+        )
+    }.flowOn(Dispatchers.Default)
+
+    fun observeAlbumProfile(
+        albumName: String
+    ): Flow<com.example.analytics.AlbumIntelligenceProfile?> = combine(
+        listeningDao.observeAllSessions(),
+        songDao.observeAllSongsWithRelations()
+    ) { allSessions, songsWithRelations ->
+        val songsById = songsWithRelations.associateBy { it.song.id }
+        com.example.analytics.DeepListeningIntelligenceEngine.computeAlbumProfile(
+            albumName = albumName,
+            allSessions = allSessions,
+            songsById = songsById
+        )
+    }.flowOn(Dispatchers.Default)
+
+    fun observePlaylistProfile(
+        playlistId: Long
+    ): Flow<com.example.analytics.PlaylistIntelligenceProfile> = combine(
+        listeningDao.observeSessionsForPlaylist(playlistId),
+        songDao.observeAllSongsWithRelations()
+    ) { playlistSessions, songsWithRelations ->
+        val songsById = songsWithRelations.associateBy { it.song.id }
+        com.example.analytics.DeepListeningIntelligenceEngine.computePlaylistProfile(
+            playlistId = playlistId,
+            sessions = playlistSessions,
+            songsById = songsById
+        )
+    }.flowOn(Dispatchers.Default)
+
+    fun observeSessionsForSong(songId: Long): Flow<List<ListeningSessionEntity>> =
+        listeningDao.observeSessionsForSong(songId)
+
+    suspend fun getSessionsForSongOnce(songId: Long): List<ListeningSessionEntity> =
+        listeningDao.getSessionsForSongOnce(songId)
+
+    fun observeSessionsForPlaylist(playlistId: Long): Flow<List<ListeningSessionEntity>> =
+        listeningDao.observeSessionsForPlaylist(playlistId)
+
+    suspend fun getAllSessionsOnce(): List<ListeningSessionEntity> =
+        listeningDao.getAllSessionsOnce()
+
+    private fun normalizeSessionForStorage(session: ListeningSessionEntity): ListeningSessionEntity {
         val offset = com.example.analytics.AnalyticsTimeUtils.effectiveUtcOffsetMinutes(session)
         val dayKey = com.example.analytics.AnalyticsTimeUtils.resolvedLocalDayKey(session)
-        val normalized = session.copy(localDayKey = dayKey, utcOffsetMinutes = offset)
+        val hour = com.example.analytics.AnalyticsTimeUtils.localHourFor(session.sessionStart, offset)
+        val weekday = com.example.analytics.AnalyticsTimeUtils.weekdayMon0For(session.sessionStart, offset)
+        val qualified = com.example.analytics.AnalyticsTimeUtils.resolvedIsQualifiedPlay(session)
+        val sourceType = session.sourceType.takeIf {
+            it.isNotBlank() && it != ListeningSessionEntity.SOURCE_OTHER
+        } ?: ListeningSessionEntity.inferSourceType(session.playbackSource)
+        return session.copy(
+            localDayKey = dayKey,
+            utcOffsetMinutes = offset,
+            isQualifiedPlay = qualified,
+            sourceType = sourceType,
+            sourcePlaylistId = if (sourceType == ListeningSessionEntity.SOURCE_PLAYLIST) session.sourcePlaylistId else null,
+            localStartHour = hour,
+            weekdayMon0 = weekday,
+            wasInterrupted = session.wasInterrupted || session.endReason == ListeningSessionEntity.REASON_INTERRUPTED
+        )
+    }
+
+    suspend fun recordSession(session: ListeningSessionEntity) {
+        val normalized = normalizeSessionForStorage(session)
         if (normalized.checkpointId != null) {
             val inserted = listeningDao.commitSessionAndClearCheckpoint(normalized.checkpointId, normalized)
             if (!inserted) return
         } else {
             listeningDao.insertSession(normalized)
         }
-        recomputeDailySummaryForDate(dayKey)
+        recomputeDailySummaryForDate(normalized.localDayKey)
     }
 
     suspend fun saveActiveCheckpoint(checkpoint: ActiveSessionCheckpointEntity) {
@@ -585,9 +702,7 @@ class AnalyticsRepository(
     }
 
     suspend fun commitSessionAndClearCheckpoint(session: ListeningSessionEntity): Boolean {
-        val offset = com.example.analytics.AnalyticsTimeUtils.effectiveUtcOffsetMinutes(session)
-        val dayKey = com.example.analytics.AnalyticsTimeUtils.resolvedLocalDayKey(session)
-        val normalized = session.copy(localDayKey = dayKey, utcOffsetMinutes = offset)
+        val normalized = normalizeSessionForStorage(session)
         val cpId = normalized.checkpointId
         val inserted = if (cpId != null) {
             listeningDao.commitSessionAndClearCheckpoint(cpId, normalized)
@@ -595,7 +710,7 @@ class AnalyticsRepository(
             listeningDao.insertSession(normalized) > 0L
         }
         if (inserted) {
-            recomputeDailySummaryForDate(dayKey)
+            recomputeDailySummaryForDate(normalized.localDayKey)
         }
         return inserted
     }
@@ -618,6 +733,8 @@ class AnalyticsRepository(
             else ->
                 ListeningSessionEntity.STATUS_SKIPPED
         }
+        val isQualified = completionStatus == ListeningSessionEntity.STATUS_COMPLETED ||
+            completionStatus == ListeningSessionEntity.STATUS_PARTIAL
         val sessionEnd = checkpoint.lastUpdatedWallMs.coerceAtLeast(checkpoint.sessionWallStartMs)
         val offset = if (checkpoint.localDayKey.isNotBlank() || checkpoint.utcOffsetMinutes != 0) {
             checkpoint.utcOffsetMinutes
@@ -627,6 +744,11 @@ class AnalyticsRepository(
         val dayKey = checkpoint.localDayKey.ifBlank {
             com.example.analytics.AnalyticsTimeUtils.formatLocalDayKey(checkpoint.sessionWallStartMs, offset)
         }
+        val localHour = com.example.analytics.AnalyticsTimeUtils.localHourFor(checkpoint.sessionWallStartMs, offset)
+        val weekday = com.example.analytics.AnalyticsTimeUtils.weekdayMon0For(checkpoint.sessionWallStartMs, offset)
+        val resolvedSourceType = checkpoint.sourceType.takeIf {
+            it.isNotBlank() && it != ListeningSessionEntity.SOURCE_OTHER
+        } ?: ListeningSessionEntity.inferSourceType(checkpoint.playbackSource)
         val recoveredSession = ListeningSessionEntity(
             songId = checkpoint.songId,
             songTitleSnapshot = checkpoint.songTitleSnapshot,
@@ -641,7 +763,18 @@ class AnalyticsRepository(
             endReason = ListeningSessionEntity.REASON_INTERRUPTED,
             checkpointId = checkpoint.checkpointId,
             localDayKey = dayKey,
-            utcOffsetMinutes = offset
+            utcOffsetMinutes = offset,
+            isQualifiedPlay = isQualified,
+            sourceType = resolvedSourceType,
+            sourcePlaylistId = if (resolvedSourceType == ListeningSessionEntity.SOURCE_PLAYLIST) checkpoint.sourcePlaylistId else null,
+            durationAtPlaybackMs = checkpoint.durationAtPlaybackMs.takeIf { it > 0L } ?: checkpoint.songDurationMs,
+            localStartHour = localHour,
+            weekdayMon0 = weekday,
+            seekCount = checkpoint.seekCount,
+            totalSeekDistanceMs = checkpoint.totalSeekDistanceMs,
+            wasInterrupted = true,
+            isBackgroundPlayback = checkpoint.isBackgroundPlayback,
+            isReplayed = checkpoint.isReplayed
         )
         val inserted = listeningDao.commitSessionAndClearCheckpoint(checkpoint.checkpointId, recoveredSession)
         if (inserted) {

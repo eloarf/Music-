@@ -46,6 +46,9 @@ class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
     fun observePlaylistSongs(playlistId: Long): Flow<List<Song>> =
         container.playlistRepository.observeSongsForPlaylist(playlistId)
 
+    fun observePlaylistProfile(playlistId: Long): Flow<com.example.analytics.PlaylistIntelligenceProfile> =
+        container.analyticsRepository.observePlaylistProfile(playlistId)
+
     fun createManualPlaylist(name: String, description: String) {
         viewModelScope.launch {
             container.playlistRepository.createManualPlaylist(name, description)

@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,8 +42,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,12 +54,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -79,18 +85,22 @@ import com.example.ui.components.PersistentMiniPlayer
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
+import com.example.ui.components.SongListeningHistoryDialog
 import com.example.ui.components.TagPickerDialog
+import kotlinx.coroutines.launch
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.journal.JournalScreen
 import com.example.ui.journal.JournalViewModel
 import com.example.ui.library.AlbumDetailScreen
+import com.example.ui.library.ArtistDetailScreen
 import com.example.ui.library.DiscoveryScreen
 import com.example.ui.library.DuplicatesScreen
 import com.example.ui.library.GenreDetailScreen
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
 import com.example.ui.navigation.AlbumDetailRoute
+import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.DiscoveryRoute
 import com.example.ui.navigation.DuplicatesRoute
 import com.example.ui.navigation.GenreDetailRoute
@@ -178,6 +188,7 @@ private fun PersonalMusicRoot(
     val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     val homeViewModel: HomeViewModel = viewModel(factory = vmFactory)
     val libraryViewModel: LibraryViewModel = viewModel(factory = vmFactory)
@@ -315,8 +326,43 @@ private fun PersonalMusicRoot(
     var homeTagSong by remember { mutableStateOf<Song?>(null) }
     var homePlaylistSong by remember { mutableStateOf<Song?>(null) }
     var homeDetailsSong by remember { mutableStateOf<Song?>(null) }
+    var homeHistorySong by remember { mutableStateOf<Song?>(null) }
     var homeDeleteSong by remember { mutableStateOf<Song?>(null) }
     var quickJournalSong by remember { mutableStateOf<Song?>(null) }
+
+    val playNextWithUndo: (Song) -> Unit = { song ->
+        val token = appContainer.playbackController.playNextWithToken(song)
+        if (token != null) {
+            uiScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val res = snackbarHostState.showSnackbar(
+                    message = "Playing \"${song.title}\" next",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    appContainer.playbackController.removeQueueItemAtToken(token, song.id)
+                }
+            }
+        }
+    }
+
+    val addToQueueWithUndo: (Song) -> Unit = { song ->
+        val token = appContainer.playbackController.addToQueueWithToken(song)
+        if (token != null) {
+            uiScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val res = snackbarHostState.showSnackbar(
+                    message = "Added \"${song.title}\" to queue",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    appContainer.playbackController.removeQueueItemAtToken(token, song.id)
+                }
+            }
+        }
+    }
 
     val tokens = LocalPersonalThemeTokens.current
 
@@ -338,8 +384,32 @@ private fun PersonalMusicRoot(
                         )
                     }
                     if (isTopLevelScreen) {
+                        val navStyle = tokens.componentStyle.navBarStyle
+                        val navBg = when (navStyle) {
+                            com.example.themes.NavBarStyle.HARDWARE_DECK -> tokens.surfaceVariant
+                            com.example.themes.NavBarStyle.BRUTAL_STRIP -> tokens.background
+                            com.example.themes.NavBarStyle.SYMMETRICAL_TABS -> tokens.surface
+                            else -> tokens.surface
+                        }
+                        val navModifier = when (navStyle) {
+                            com.example.themes.NavBarStyle.FLOATING_DOCK -> Modifier
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .clip(tokens.cardShape)
+                                .border(
+                                    1.25.dp,
+                                    tokens.primary.copy(alpha = 0.45f),
+                                    tokens.cardShape
+                                )
+                            com.example.themes.NavBarStyle.BRUTAL_STRIP -> Modifier
+                                .border(2.dp, tokens.primary)
+                            com.example.themes.NavBarStyle.HARDWARE_DECK,
+                            com.example.themes.NavBarStyle.SYMMETRICAL_TABS -> Modifier
+                                .border(1.dp, tokens.cardBorderColor)
+                            com.example.themes.NavBarStyle.MINIMAL_LINE -> Modifier
+                        }
                         NavigationBar(
-                            containerColor = tokens.surface,
+                            modifier = navModifier,
+                            containerColor = navBg,
                             contentColor = tokens.onSurface
                         ) {
                             topNavItems.forEach { item ->
@@ -371,6 +441,7 @@ private fun PersonalMusicRoot(
                                     label = {
                                         Text(
                                             text = stringResource(item.labelRes),
+                                            style = tokens.metadataTextStyle,
                                             maxLines = 1
                                         )
                                     },
@@ -414,12 +485,36 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
+                        onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
                         onOpenPlaylist = { playlistId ->
                             navController.navigate(PlaylistDetailRoute(playlistId))
                         },
+                        onOpenAlbum = { albumName, artistName ->
+                            navController.navigate(AlbumDetailRoute(albumName, artistName))
+                        },
+                        onOpenGenre = { genreId ->
+                            navController.navigate(GenreDetailRoute(genreId))
+                        },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName))
+                        },
                         onOpenWrapped = { navController.navigate(WrappedReportRoute) },
                         onOpenThemeStudio = { navController.navigate(ThemeStudioRoute) },
+                        onOpenSettings = {
+                            navController.navigate(SettingsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
                         onOpenLibrary = {
+                            navController.navigate(LibraryRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onOpenSearch = {
                             navController.navigate(LibraryRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
@@ -429,7 +524,9 @@ private fun PersonalMusicRoot(
                         onOpenDiscovery = { navController.navigate(DiscoveryRoute) },
                         onOpenJournal = { navController.navigate(JournalRoute) },
                         onOpenDuplicates = { navController.navigate(DuplicatesRoute) },
-                        onOpenSongMore = { song -> homeMoreSong = song }
+                        onOpenSongMore = { song -> homeMoreSong = song },
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo
                     )
                 }
 
@@ -444,8 +541,8 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
-                        onPlayNext = { song -> appContainer.playbackController.playNext(song) },
-                        onAddToQueue = { song -> appContainer.playbackController.addToQueue(song) },
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
                         onOpenAlbum = { albumName, artistName ->
                             navController.navigate(AlbumDetailRoute(albumName, artistName))
                         },
@@ -454,7 +551,12 @@ private fun PersonalMusicRoot(
                         },
                         onOpenGenreManager = { navController.navigate(GenreManagerRoute) },
                         onOpenDiscovery = { navController.navigate(DiscoveryRoute) },
-                        onOpenDuplicates = { navController.navigate(DuplicatesRoute) }
+                        onOpenDuplicates = { navController.navigate(DuplicatesRoute) },
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName))
+                        }
                     )
                 }
 
@@ -491,8 +593,32 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
-                        onPlayNext = { song -> appContainer.playbackController.playNext(song) },
-                        onAddToQueue = { song -> appContainer.playbackController.addToQueue(song) }
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song },
+                        onOpenArtist = { artist -> navController.navigate(ArtistDetailRoute(artist)) }
+                    )
+                }
+
+                composable<ArtistDetailRoute> { backStackEntry ->
+                    val route: ArtistDetailRoute = backStackEntry.toRoute()
+                    ArtistDetailScreen(
+                        artistName = route.artistName,
+                        viewModel = libraryViewModel,
+                        playbackState = playbackState,
+                        journalEntries = journalState.entries,
+                        onBack = { navController.popBackStack() },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
+                        onOpenAlbum = { album, artist ->
+                            navController.navigate(AlbumDetailRoute(album, artist))
+                        },
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song }
                     )
                 }
 
@@ -506,8 +632,10 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
-                        onPlayNext = { song -> appContainer.playbackController.playNext(song) },
-                        onAddToQueue = { song -> appContainer.playbackController.addToQueue(song) }
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song }
                     )
                 }
 
@@ -533,8 +661,11 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
-                        onPlayNext = { song -> appContainer.playbackController.playNext(song) },
-                        onAddToQueue = { song -> appContainer.playbackController.addToQueue(song) },
+                        onPlayPlaylist = { songs, idx, plId, plName ->
+                            appContainer.playbackController.playPlaylist(songs, idx, plId, plName)
+                        },
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
                         onAddToPlaylist = { plId, songId -> libraryViewModel.addSongToPlaylist(plId, songId) },
                         onCreatePlaylistAndAdd = { name, songId ->
                             libraryViewModel.createPlaylistAndAddSong(name, songId)
@@ -545,14 +676,23 @@ private fun PersonalMusicRoot(
                         onSaveSongMetadata = { id, title, artist, albumArtist, album, year ->
                             libraryViewModel.updateSongMetadata(id, title, artist, albumArtist, album, year)
                         },
-                        onDeleteSongFromLibrary = { songId -> libraryViewModel.deleteSongFromLibrary(songId) }
+                        onDeleteSongFromLibrary = { songId -> libraryViewModel.deleteSongFromLibrary(songId) },
+                        onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) },
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song },
+                        observeSongHistory = { songId -> libraryViewModel.observeSongHistory(songId) },
+                        playlistNamesById = libraryState.playlistNamesById
                     )
                 }
 
                 composable<StatsRoute> {
                     StatisticsScreen(
                         viewModel = analyticsViewModel,
-                        onOpenWrapped = { navController.navigate(WrappedReportRoute) }
+                        onOpenWrapped = { navController.navigate(WrappedReportRoute) },
+                        onOpenArtist = { artistName -> navController.navigate(ArtistDetailRoute(artistName)) },
+                        onOpenAlbum = { albumName, artistName ->
+                            navController.navigate(AlbumDetailRoute(albumName, artistName))
+                        }
                     )
                 }
 
@@ -667,7 +807,17 @@ private fun PersonalMusicRoot(
                             settingsViewModel.updateSettings { it.copy(nowPlayingArtworkBackground = enabled) }
                         },
                         onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) },
-                        onSetRating = { songId, rating -> libraryViewModel.setSongRating(songId, rating) }
+                        onSetRating = { songId, rating -> libraryViewModel.setSongRating(songId, rating) },
+                        allAvailableSongs = libraryState.songs,
+                        onMoveQueueItem = { from, to ->
+                            appContainer.playbackController.moveQueueItem(from, to)
+                        },
+                        onClearUpcomingQueue = {
+                            appContainer.playbackController.clearUpcomingQueue()
+                        },
+                        onAddSongsToQueue = { songsToAdd ->
+                            appContainer.playbackController.addSongsToQueue(songsToAdd)
+                        }
                     )
                 }
 
@@ -692,14 +842,28 @@ private fun PersonalMusicRoot(
         SongActionBottomSheet(
             song = song,
             onDismiss = { homeMoreSong = null },
-            onPlayNext = { appContainer.playbackController.playNext(song) },
-            onAddToQueue = { appContainer.playbackController.addToQueue(song) },
+            onPlayNext = { playNextWithUndo(song) },
+            onAddToQueue = { addToQueueWithUndo(song) },
             onAddToPlaylist = { homePlaylistSong = song },
             onManageGenres = { homeGenreSong = song },
             onManageTags = { homeTagSong = song },
             onShowDetails = { homeDetailsSong = song },
             onDeleteFromLibrary = { homeDeleteSong = song },
-            onOpenLyrics = { navController.navigate(LyricsRoute(song.id)) }
+            onOpenLyrics = { navController.navigate(LyricsRoute(song.id)) },
+            onPlayNow = { appContainer.playbackController.playSongs(listOf(song), 0, "HOME") },
+            onToggleFavorite = { libraryViewModel.toggleFavorite(song.id) },
+            onViewHistory = { homeHistorySong = song },
+            onOpenJournal = { quickJournalSong = song }
+        )
+    }
+
+    homeHistorySong?.let { target ->
+        val sessions by libraryViewModel.observeSongHistory(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        SongListeningHistoryDialog(
+            song = target,
+            sessions = sessions,
+            playlistNamesById = libraryState.playlistNamesById,
+            onDismiss = { homeHistorySong = null }
         )
     }
 

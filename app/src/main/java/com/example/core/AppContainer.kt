@@ -41,15 +41,21 @@ class AppContainer(context: Context) {
         settingsRepository = settingsRepository
     )
 
-    val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(analyticsRepository, settingsRepository).apply {
+    val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(
+        analyticsRepository = analyticsRepository,
+        settingsRepository = settingsRepository,
+        isBackgroundProvider = { com.example.PersonalMusicApp.isAppInBackground() }
+    ).apply {
         recoverPendingCheckpointOnStartup()
     }
-    val playbackController: PlaybackController = PlaybackController(
-        context = context,
-        musicRepository = musicRepository,
-        settingsRepository = settingsRepository,
-        sessionTracker = sessionTracker
-    )
+    val playbackController: PlaybackController by lazy {
+        PlaybackController(
+            context = context,
+            musicRepository = musicRepository,
+            settingsRepository = settingsRepository,
+            sessionTracker = sessionTracker
+        )
+    }
 
     val wrappedReportGenerator: WrappedReportGenerator = WrappedReportGenerator(
         listeningDao = database.listeningDao(),

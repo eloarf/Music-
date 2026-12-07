@@ -10,6 +10,7 @@ import com.example.analytics.DuplicateDetector
 import com.example.analytics.DuplicateScanReport
 import com.example.core.AppContainer
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.PlaylistModel
@@ -77,6 +78,7 @@ data class LibraryUiState(
     val allTags: List<TagEntity> = emptyList(),
     val allGenres: List<GenreEntity> = emptyList(),
     val manualPlaylists: List<PlaylistModel> = emptyList(),
+    val playlistNamesById: Map<Long, String> = emptyMap(),
     val searchQuery: String = "",
     val selectedTab: LibraryTab = LibraryTab.SONGS,
     val sortOption: LibrarySortOption = LibrarySortOption.TITLE,
@@ -85,6 +87,7 @@ data class LibraryUiState(
     val isSelectionMode: Boolean = false,
     val selectedSongIds: Set<Long> = emptySet(),
     val showUnavailable: Boolean = true,
+    val hasSeenQueueGestureHint: Boolean = false,
     val isScanning: Boolean = false,
     val statusBanner: String? = null
 )
@@ -220,6 +223,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             allTags = tags,
             allGenres = genres,
             manualPlaylists = playlists.filter { !it.isSmart },
+            playlistNamesById = playlists.associate { it.id to it.name },
             searchQuery = query,
             selectedTab = tab,
             sortOption = sort,
@@ -228,6 +232,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             isSelectionMode = selectionMode,
             selectedSongIds = selectionIds,
             showUnavailable = settings.showUnavailableTracks,
+            hasSeenQueueGestureHint = settings.hasSeenQueueGestureHint,
             isScanning = scanning,
             statusBanner = banner
         )
@@ -250,6 +255,30 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         container.musicRepository.observeAllSongs().map { all ->
             all.filter { song -> song.genres.any { it.id == genreId } }
         }.flowOn(Dispatchers.Default)
+
+    fun observeArtistSongs(artistName: String): Flow<List<Song>> =
+        container.musicRepository.observeAllSongs().map { all ->
+            all.filter { it.artist.equals(artistName.trim(), ignoreCase = true) }
+                .sortedWith(compareBy<Song> { it.album.lowercase() }.thenBy { it.trackNumber }.thenBy { it.title.lowercase() })
+        }.flowOn(Dispatchers.Default)
+
+    fun observeArtistAlbums(artistName: String): Flow<List<AlbumGroup>> =
+        observeArtistSongs(artistName).map { songs ->
+            songs.groupBy { it.album }.map { (albumName, grp) ->
+                AlbumGroup(
+                    name = albumName,
+                    artist = grp.firstOrNull()?.albumArtist ?: artistName,
+                    artworkPath = grp.firstOrNull { it.artworkPath != null }?.artworkPath,
+                    songs = grp.sortedWith(compareBy<Song> { it.trackNumber }.thenBy { it.title.lowercase() })
+                )
+            }.sortedBy { it.name.lowercase() }
+        }.flowOn(Dispatchers.Default)
+
+    fun observeArtistProfile(artistName: String): Flow<com.example.analytics.ArtistIntelligenceProfile?> =
+        container.analyticsRepository.observeArtistProfile(artistName)
+
+    fun observeAlbumProfile(albumName: String): Flow<com.example.analytics.AlbumIntelligenceProfile?> =
+        container.analyticsRepository.observeAlbumProfile(albumName)
 
     val discoverySnapshot: StateFlow<DiscoverySnapshot> = combine(
         container.musicRepository.observeAllSongs(),
@@ -288,6 +317,15 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         container.database.listeningDao().observeSongListeningAggregates().map { aggregates ->
             aggregates.associate { it.songId to it.totalSessions }
         }.flowOn(Dispatchers.Default)
+
+    fun observeSongHistory(songId: Long): Flow<List<ListeningSessionEntity>> =
+        container.analyticsRepository.observeSessionsForSong(songId)
+
+    fun dismissQueueGestureHint() {
+        viewModelScope.launch {
+            container.settingsRepository.updateSettings { it.copy(hasSeenQueueGestureHint = true) }
+        }
+    }
 
     fun setSearchQuery(value: String) { searchQuery.value = value }
     fun setTab(tab: LibraryTab) { selectedTab.value = tab }

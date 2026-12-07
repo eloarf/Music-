@@ -70,9 +70,11 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionAndImportCard
 import com.example.ui.components.PlaylistPickerDialog
+import com.example.ui.components.QueueGestureTipBanner
 import com.example.ui.components.SongActionBottomSheet
 import com.example.ui.components.SongDetailsDialog
-import com.example.ui.components.SongRowItem
+import com.example.ui.components.SongListeningHistoryDialog
+import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.TagPickerDialog
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
@@ -97,7 +99,10 @@ fun LibraryScreen(
     onOpenGenre: (genreId: Long) -> Unit,
     onOpenGenreManager: () -> Unit,
     onOpenDiscovery: () -> Unit = {},
-    onOpenDuplicates: () -> Unit = {}
+    onOpenDuplicates: () -> Unit = {},
+    onOpenLyrics: (Long) -> Unit = {},
+    onOpenJournalForSong: (Song) -> Unit = {},
+    onOpenArtist: ((String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val searchQueryText by viewModel.searchQueryText.collectAsStateWithLifecycle()
@@ -110,6 +115,7 @@ fun LibraryScreen(
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var historySong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
 
     BackHandler(enabled = state.isSelectionMode) {
@@ -425,17 +431,27 @@ fun LibraryScreen(
                             )
                         }
                     } else {
+                        if (!state.hasSeenQueueGestureHint) {
+                            item(key = "queue_gesture_tip") {
+                                QueueGestureTipBanner(
+                                    visible = true,
+                                    onDismiss = { viewModel.dismissQueueGestureHint() }
+                                )
+                            }
+                        }
                         itemsIndexed(
                             items = state.songs,
                             key = { _, s -> s.id },
                             contentType = { _, _ -> "song_row" }
                         ) { idx, song ->
-                            SongRowItem(
+                            SwipeableSongRow(
                                 song = song,
                                 isCurrent = playbackState.currentSong?.id == song.id,
                                 isPlaying = playbackState.isPlaying,
                                 onPlayClick = { onPlaySongs(state.songs, idx, "LIBRARY") },
                                 onMoreClick = { actionSong = song },
+                                onSwipeAddToQueue = { onAddToQueue(song) },
+                                onSwipePlayNext = { onPlayNext(song) },
                                 selectionMode = state.isSelectionMode,
                                 isSelected = song.id in state.selectedSongIds,
                                 onToggleSelect = { viewModel.toggleSongSelection(song.id) },
@@ -511,7 +527,14 @@ fun LibraryScreen(
                         contentType = { "artist_card" }
                     ) { artist ->
                         ThemedCard(
-                            onClick = { onPlaySongs(artist.songs, 0, "ARTIST:${artist.name}") }
+                            onClick = {
+                                if (onOpenArtist != null) {
+                                    onOpenArtist(artist.name)
+                                } else {
+                                    onPlaySongs(artist.songs, 0, "ARTIST:${artist.name}")
+                                }
+                            },
+                            modifier = Modifier.testTag("artist_card_${artist.name}")
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -527,6 +550,16 @@ fun LibraryScreen(
                                         "${artist.songs.size} tracks · ${artist.albumCount} albums",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.mutedText
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onPlaySongs(artist.songs, 0, "ARTIST:${artist.name}") },
+                                    modifier = Modifier.testTag("artist_play_${artist.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Play ${artist.name}",
+                                        tint = tokens.primary
                                     )
                                 }
                             }
@@ -649,7 +682,25 @@ fun LibraryScreen(
             onManageGenres = { genreDialogSong = freshSong },
             onManageTags = { tagDialogSong = freshSong },
             onShowDetails = { detailsSong = freshSong },
-            onDeleteFromLibrary = { deleteConfirmSong = freshSong }
+            onDeleteFromLibrary = { deleteConfirmSong = freshSong },
+            onOpenLyrics = { onOpenLyrics(freshSong.id) },
+            onPlayNow = {
+                val idx = state.songs.indexOfFirst { it.id == freshSong.id }.coerceAtLeast(0)
+                onPlaySongs(state.songs.ifEmpty { listOf(freshSong) }, idx, "LIBRARY")
+            },
+            onToggleFavorite = { viewModel.toggleFavorite(freshSong.id) },
+            onViewHistory = { historySong = freshSong },
+            onOpenJournal = { onOpenJournalForSong(freshSong) }
+        )
+    }
+
+    historySong?.let { target ->
+        val sessions by viewModel.observeSongHistory(target.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        SongListeningHistoryDialog(
+            song = target,
+            sessions = sessions,
+            playlistNamesById = state.playlistNamesById,
+            onDismiss = { historySong = null }
         )
     }
 
