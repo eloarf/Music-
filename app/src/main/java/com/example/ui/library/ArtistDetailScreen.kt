@@ -23,14 +23,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,9 +100,23 @@ fun ArtistDetailScreen(
     var tagDialogSong by remember { mutableStateOf<Song?>(null) }
     var playlistDialogSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var editArtistsSong by remember { mutableStateOf<Song?>(null) }
     var historySong by remember { mutableStateOf<Song?>(null) }
     var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var showArtistMenu by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var showAliasDialog by remember { mutableStateOf(false) }
 
+    val canonicalEntity = remember(state.allArtists, artistName) {
+        val normKey = com.example.artists.ArtistNormalizer.normalizeKey(artistName)
+        state.allArtists.firstOrNull {
+            it.normalizedKey == normKey || it.name.equals(artistName, ignoreCase = true)
+        }
+    }
+    val collabCount = remember(artistSongs) {
+        artistSongs.count { com.example.artists.ArtistCreditResolver.creditsForSong(it).size > 1 }
+    }
     val heroArtwork = artistSongs.firstOrNull { it.artworkPath != null }?.artworkPath
     val artistSongIds = remember(artistSongs) { artistSongs.map { it.id }.toSet() }
     val matchingJournal = remember(journalEntries, artistName, artistSongIds) {
@@ -140,6 +158,50 @@ fun ArtistDetailScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )
+            }
+            if (state.canUndoArtistEdit) {
+                IconButton(
+                    onClick = { viewModel.undoLastArtistEdit() },
+                    modifier = Modifier.testTag("artist_detail_undo_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo artist edit", tint = tokens.primary)
+                }
+            }
+            if (canonicalEntity != null) {
+                Box {
+                    IconButton(
+                        onClick = { showArtistMenu = true },
+                        modifier = Modifier.testTag("artist_detail_manage_menu_btn")
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Manage artist", tint = tokens.onBackground)
+                    }
+                    DropdownMenu(
+                        expanded = showArtistMenu,
+                        onDismissRequest = { showArtistMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename Artist") },
+                            onClick = {
+                                showArtistMenu = false
+                                showRenameDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Merge Into Another Artist") },
+                            onClick = {
+                                showArtistMenu = false
+                                showMergeDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Add Alternate Alias") },
+                            onClick = {
+                                showArtistMenu = false
+                                showAliasDialog = true
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -183,8 +245,9 @@ fun ArtistDetailScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val collabSummary = if (collabCount > 0) " · $collabCount collab(s)" else ""
                             Text(
-                                text = "${artistSongs.size} local track(s) across ${artistAlbums.size} album(s)",
+                                text = "${artistSongs.size} local track(s)$collabSummary across ${artistAlbums.size} album(s)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.mutedText
                             )
@@ -519,10 +582,51 @@ fun ArtistDetailScreen(
         SongDetailsDialog(
             song = freshSong,
             onEditGenres = { genreDialogSong = freshSong },
+            onEditArtistCredits = { editArtistsSong = freshSong },
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
             onDismiss = { detailsSong = null }
+        )
+    }
+
+    editArtistsSong?.let { target ->
+        val freshSong = artistSongs.firstOrNull { it.id == target.id } ?: target
+        com.example.ui.artists.ArtistCreditEditorDialog(
+            song = freshSong,
+            allArtists = state.allArtists,
+            onSave = { specs, protectRaw, markUnresolved ->
+                viewModel.setSongArtistsManual(freshSong.id, specs, protectRaw, markUnresolved)
+            },
+            onResetToAutoParse = { viewModel.unlockAndReparseSongArtists(freshSong.id) },
+            onDismiss = { editArtistsSong = null }
+        )
+    }
+
+    if (showRenameDialog && canonicalEntity != null) {
+        com.example.ui.artists.ArtistRenameDialog(
+            artist = canonicalEntity,
+            onConfirm = { newName -> viewModel.renameArtist(canonicalEntity.id, newName) },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
+    if (showMergeDialog && canonicalEntity != null) {
+        com.example.ui.artists.ArtistMergeDialog(
+            sourceArtist = canonicalEntity,
+            candidateTargets = state.allArtists,
+            onConfirmMerge = { targetId, registerAlias ->
+                viewModel.mergeArtists(canonicalEntity.id, targetId, registerAlias)
+            },
+            onDismiss = { showMergeDialog = false }
+        )
+    }
+
+    if (showAliasDialog && canonicalEntity != null) {
+        com.example.ui.artists.ArtistAliasDialog(
+            artist = canonicalEntity,
+            onConfirm = { alias -> viewModel.addArtistAlias(canonicalEntity.id, alias) },
+            onDismiss = { showAliasDialog = false }
         )
     }
 

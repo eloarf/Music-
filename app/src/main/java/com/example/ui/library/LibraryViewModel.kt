@@ -8,7 +8,13 @@ import com.example.analytics.DiscoveryEngine
 import com.example.analytics.DiscoverySnapshot
 import com.example.analytics.DuplicateDetector
 import com.example.analytics.DuplicateScanReport
+import com.example.artists.ArtistCreditResolver
+import com.example.artists.ArtistNormalizer
+import com.example.artists.ArtistOperationResult
+import com.example.artists.ArtistRole
 import com.example.core.AppContainer
+import com.example.data.database.entity.ArtistAliasEntity
+import com.example.data.database.entity.ArtistEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.TagEntity
@@ -61,7 +67,13 @@ data class AlbumGroup(
 data class ArtistGroup(
     val name: String,
     val albumCount: Int,
-    val songs: List<Song>
+    val songs: List<Song>,
+    val normalizedKey: String = "",
+    val artistId: Long = 0L,
+    val soloCount: Int = 0,
+    val collabCount: Int = 0,
+    val isUnresolved: Boolean = false,
+    val hasAmbiguousTracks: Boolean = false
 )
 
 @Immutable
@@ -102,7 +114,10 @@ data class LibraryUiState(
     val showUnavailable: Boolean = true,
     val hasSeenQueueGestureHint: Boolean = false,
     val isScanning: Boolean = false,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val allArtists: List<ArtistEntity> = emptyList(),
+    val canUndoArtistEdit: Boolean = false,
+    val undoArtistEditLabel: String? = null
 )
 
 class LibraryViewModel(private val container: AppContainer) : ViewModel() {
@@ -150,7 +165,11 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         isSelectionMode,
         selectedSongIds,
         isScanning,
-        statusBanner
+        statusBanner,
+        container.artistRepository.allArtists,
+        container.artistRepository.allAliases,
+        container.artistRepository.canUndo,
+        container.artistRepository.lastUndoDescription
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val allSongs = values[0] as List<Song>
@@ -172,12 +191,22 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val selectionIds = values[12] as Set<Long>
         val scanning = values[13] as Boolean
         val banner = values[14] as String?
+        @Suppress("UNCHECKED_CAST")
+        val allArtistsList = values[15] as List<ArtistEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allAliasesList = values[16] as List<ArtistAliasEntity>
+        val canUndoEdit = values[17] as Boolean
+        val undoLabel = values[18] as String?
+
+        val aliasLookup = ArtistCreditResolver.buildAliasMap(allArtistsList, allAliasesList)
+        val artistEntitiesByKey = allArtistsList.associateBy { it.normalizedKey }
 
         val filtered = allSongs.filter { song ->
             val availOk = settings.showUnavailableTracks || song.isAvailable
             val queryOk = query.isBlank() ||
                 song.title.contains(query, ignoreCase = true) ||
                 song.artist.contains(query, ignoreCase = true) ||
+                song.artistCredits.any { it.name.contains(query, ignoreCase = true) } ||
                 song.album.contains(query, ignoreCase = true) ||
                 song.folderPath.contains(query, ignoreCase = true) ||
                 song.tags.any { it.name.contains(query, ignoreCase = true) } ||
@@ -204,11 +233,33 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             )
         }.sortedBy { it.name.lowercase() }
 
-        val artists = filtered.groupBy { it.artist }.map { (artistName, grp) ->
+        val songsByArtistKey = linkedMapOf<String, MutableList<Pair<Song, Int>>>()
+        val artistDisplayByKey = mutableMapOf<String, String>()
+        filtered.forEach { song ->
+            val credits = ArtistCreditResolver.creditsForSong(song, aliasLookup)
+            val totalCredits = credits.size
+            credits.forEach { credit ->
+                val key = credit.normalizedKey.ifEmpty { ArtistNormalizer.normalizeKey(credit.name) }
+                if (key.isEmpty()) return@forEach
+                artistDisplayByKey.putIfAbsent(key, credit.name)
+                songsByArtistKey.getOrPut(key) { mutableListOf() }.add(song to totalCredits)
+            }
+        }
+        val artists = songsByArtistKey.map { (normKey, pairs) ->
+            val uniqueSongs = pairs.map { it.first }.distinctBy { it.id }
+            val entity = artistEntitiesByKey[normKey]
+            val soloCount = pairs.count { it.second <= 1 }
+            val collabCount = pairs.count { it.second > 1 }
             ArtistGroup(
-                name = artistName,
-                albumCount = grp.map { it.album }.distinct().size,
-                songs = grp.sortedBy { it.title.lowercase() }
+                name = entity?.name ?: artistDisplayByKey[normKey].orEmpty(),
+                albumCount = uniqueSongs.map { it.album }.distinct().size,
+                songs = uniqueSongs.sortedBy { it.title.lowercase() },
+                normalizedKey = normKey,
+                artistId = entity?.id ?: 0L,
+                soloCount = soloCount,
+                collabCount = collabCount,
+                isUnresolved = entity?.isUnresolved == true,
+                hasAmbiguousTracks = uniqueSongs.any { it.isArtistCreditAmbiguous }
             )
         }.sortedBy { it.name.lowercase() }
 
@@ -266,7 +317,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             showUnavailable = settings.showUnavailableTracks,
             hasSeenQueueGestureHint = settings.hasSeenQueueGestureHint,
             isScanning = scanning,
-            statusBanner = banner
+            statusBanner = banner,
+            allArtists = allArtistsList,
+            canUndoArtistEdit = canUndoEdit,
+            undoArtistEditLabel = undoLabel
         )
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
@@ -288,11 +342,15 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             all.filter { song -> song.genres.any { it.id == genreId } }
         }.flowOn(Dispatchers.Default)
 
-    fun observeArtistSongs(artistName: String): Flow<List<Song>> =
-        container.musicRepository.observeAllSongs().map { all ->
-            all.filter { it.artist.equals(artistName.trim(), ignoreCase = true) }
-                .sortedWith(compareBy<Song> { it.album.lowercase() }.thenBy { it.trackNumber }.thenBy { it.title.lowercase() })
-        }.flowOn(Dispatchers.Default)
+    fun observeArtistSongs(artistName: String): Flow<List<Song>> = combine(
+        container.musicRepository.observeAllSongs(),
+        container.artistRepository.allArtists,
+        container.artistRepository.allAliases
+    ) { all, allArtistsList, allAliasesList ->
+        val aliasMap = ArtistCreditResolver.buildAliasMap(allArtistsList, allAliasesList)
+        all.filter { ArtistCreditResolver.matchesArtist(it, artistName, aliasMap) }
+            .sortedWith(compareBy<Song> { it.album.lowercase() }.thenBy { it.trackNumber }.thenBy { it.title.lowercase() })
+    }.flowOn(Dispatchers.Default)
 
     fun observeArtistAlbums(artistName: String): Flow<List<AlbumGroup>> =
         observeArtistSongs(artistName).map { songs ->
@@ -646,6 +704,108 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun setSongRating(songId: Long, rating: Int) {
         viewModelScope.launch {
             container.musicRepository.setSongRating(songId, rating)
+        }
+    }
+
+    fun setSongArtistsManual(
+        songId: Long,
+        artistSpecs: List<Pair<String, ArtistRole>>,
+        protectRawCredit: Boolean = false,
+        markUnresolved: Boolean = false
+    ) {
+        viewModelScope.launch {
+            when (
+                val res = container.artistRepository.setSongArtistsManual(
+                    songId = songId,
+                    artistSpecs = artistSpecs,
+                    protectRawCreditAsException = protectRawCredit,
+                    markUnresolved = markUnresolved
+                )
+            ) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun removeArtistFromSong(songId: Long, artistId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.removeArtistFromSong(songId, artistId)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun markSongCreditUnresolved(songId: Long, unresolved: Boolean) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.markSongCreditUnresolved(songId, unresolved)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun renameArtist(artistId: Long, newName: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.renameArtist(artistId, newName)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun mergeArtists(sourceArtistId: Long, targetArtistId: Long, registerAsAlias: Boolean = true) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.mergeArtists(sourceArtistId, targetArtistId, registerAsAlias)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun addArtistAlias(artistId: Long, aliasName: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.addAlias(artistId, aliasName)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun removeArtistAlias(aliasId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.removeAlias(aliasId)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun addProtectedArtistException(rawCredit: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.addProtectedException(rawCredit)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun unlockAndReparseSongArtists(songId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.unlockAndReparseSong(songId)) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
+        }
+    }
+
+    fun undoLastArtistEdit() {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.undoLastAction()) {
+                is ArtistOperationResult.Success -> statusBanner.value = res.message
+                is ArtistOperationResult.Error -> statusBanner.value = res.message
+            }
         }
     }
 

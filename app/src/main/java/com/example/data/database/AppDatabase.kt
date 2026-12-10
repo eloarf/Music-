@@ -10,6 +10,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.analytics.AnalyticsTimeUtils
 import java.util.TimeZone
+import com.example.artists.ArtistCreditParser
+import com.example.data.database.dao.ArtistDao
 import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.JournalDao
 import com.example.data.database.dao.ListeningDao
@@ -20,6 +22,9 @@ import com.example.data.database.dao.SongDao
 import com.example.data.database.dao.TagDao
 import com.example.data.database.entity.ActiveSessionCheckpointEntity
 import com.example.data.database.entity.AlbumDefaultGenreEntity
+import com.example.data.database.entity.ArtistAliasEntity
+import com.example.data.database.entity.ArtistEntity
+import com.example.data.database.entity.ArtistExceptionEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.JournalEntryEntity
@@ -27,6 +32,7 @@ import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SavedQueueEntity
+import com.example.data.database.entity.SongArtistCrossRef
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongLyricsEntity
@@ -46,6 +52,10 @@ import com.example.genres.GenreNormalizer
         GenreEntity::class,
         SongGenreCrossRef::class,
         AlbumDefaultGenreEntity::class,
+        ArtistEntity::class,
+        SongArtistCrossRef::class,
+        ArtistAliasEntity::class,
+        ArtistExceptionEntity::class,
         ListeningSessionEntity::class,
         ActiveSessionCheckpointEntity::class,
         DailyListeningSummaryEntity::class,
@@ -53,7 +63,7 @@ import com.example.genres.GenreNormalizer
         JournalEntryEntity::class,
         SavedQueueEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -61,6 +71,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun tagDao(): TagDao
     abstract fun genreDao(): GenreDao
+    abstract fun artistDao(): ArtistDao
     abstract fun listeningDao(): ListeningDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun journalDao(): JournalDao
@@ -527,6 +538,127 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = System.currentTimeMillis()
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `artistsEditedByUser` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `isArtistCreditAmbiguous` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artists` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `normalizedKey` TEXT NOT NULL,
+                        `isUnresolved` INTEGER NOT NULL DEFAULT 0,
+                        `notes` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_artists_normalizedKey` ON `artists` (`normalizedKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_artists_name` ON `artists` (`name`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `song_artists` (
+                        `songId` INTEGER NOT NULL,
+                        `artistId` INTEGER NOT NULL,
+                        `position` INTEGER NOT NULL DEFAULT 0,
+                        `isPrimary` INTEGER NOT NULL DEFAULT 1,
+                        `role` TEXT NOT NULL DEFAULT 'PRIMARY',
+                        PRIMARY KEY(`songId`, `artistId`),
+                        FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`artistId`) REFERENCES `artists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_artists_songId_position` ON `song_artists` (`songId`, `position`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_artists_artistId` ON `song_artists` (`artistId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artist_aliases` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `artistId` INTEGER NOT NULL,
+                        `aliasName` TEXT NOT NULL,
+                        `normalizedAlias` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(`artistId`) REFERENCES `artists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_artist_aliases_artistId` ON `artist_aliases` (`artistId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_artist_aliases_normalizedAlias` ON `artist_aliases` (`normalizedAlias`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artist_exceptions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `rawCredit` TEXT NOT NULL,
+                        `normalizedCredit` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_artist_exceptions_normalizedCredit` ON `artist_exceptions` (`normalizedCredit`)")
+
+                // Non-destructive backfill of individual artist credits for existing songs
+                val artistCache = mutableMapOf<String, Long>()
+                val songRows = mutableListOf<Pair<Long, String>>()
+                db.query("SELECT id, artist FROM songs").use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val artistIdx = cursor.getColumnIndex("artist")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || artistIdx < 0) continue
+                        songRows += cursor.getLong(idIdx) to (cursor.getString(artistIdx) ?: "")
+                    }
+                }
+
+                songRows.forEach { (songId, rawArtist) ->
+                    val parseResult = ArtistCreditParser.parse(rawArtist)
+                    if (parseResult.isAmbiguous) {
+                        db.execSQL(
+                            "UPDATE `songs` SET `isArtistCreditAmbiguous` = 1 WHERE `id` = ?",
+                            arrayOf<Any>(songId)
+                        )
+                    }
+                    parseResult.tokens.forEach { token ->
+                        val artistId = artistCache.getOrPut(token.normalizedKey) {
+                            val cv = ContentValues().apply {
+                                put("name", token.name)
+                                put("normalizedKey", token.normalizedKey)
+                                put("isUnresolved", 0)
+                                put("notes", "")
+                                put("createdAt", now)
+                            }
+                            val inserted = db.insert("artists", SQLiteDatabase.CONFLICT_IGNORE, cv)
+                            if (inserted > 0L) {
+                                inserted
+                            } else {
+                                db.query(
+                                    "SELECT id FROM artists WHERE normalizedKey = ? LIMIT 1",
+                                    arrayOf(token.normalizedKey)
+                                ).use { c ->
+                                    if (c.moveToFirst()) c.getLong(0) else 0L
+                                }
+                            }
+                        }
+                        if (artistId > 0L) {
+                            val linkCv = ContentValues().apply {
+                                put("songId", songId)
+                                put("artistId", artistId)
+                                put("position", token.position)
+                                put("isPrimary", if (token.isPrimary) 1 else 0)
+                                put("role", token.role.name)
+                            }
+                            db.insert("song_artists", SQLiteDatabase.CONFLICT_IGNORE, linkCv)
+                        }
+                    }
+                }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> by lazy {
             arrayOf(
                 MIGRATION_1_2,
@@ -534,7 +666,8 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_3_4,
                 MIGRATION_4_5,
                 MIGRATION_5_6,
-                MIGRATION_6_7
+                MIGRATION_6_7,
+                MIGRATION_7_8
             )
         }
 

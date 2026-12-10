@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import com.example.data.database.dao.SongDao
 import com.example.data.database.entity.SongEntity
 import com.example.data.metadata.AudioMetadataReader
+import com.example.data.repository.ArtistRepository
 import com.example.data.repository.GenreRepository
 import com.example.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,8 @@ class MusicLibraryScanner(
     private val songDao: SongDao,
     private val metadataReader: AudioMetadataReader,
     private val genreRepository: GenreRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val artistRepository: ArtistRepository? = null
 ) {
     suspend fun scanMediaStore(minDurationSec: Int): ScanSummary = withContext(Dispatchers.IO) {
         val settings = settingsRepository.getSettingsOnce()
@@ -181,6 +183,7 @@ class MusicLibraryScanner(
                     if (insertedId > 0L) {
                         genreRepository.attachEmbeddedGenresIfUnedited(insertedId, extracted.genres)
                         genreRepository.applyAlbumDefaultsToSongIfUnset(insertedId, extracted.album)
+                        artistRepository?.syncArtistsForSong(insertedId, extracted.artist, respectUserOverride = true)
                     }
                     added++
                 } else {
@@ -218,6 +221,10 @@ class MusicLibraryScanner(
                     )
                     if (!existing.genresEditedByUser) {
                         genreRepository.attachEmbeddedGenresIfUnedited(existing.id, extracted.genres)
+                    }
+                    if (!existing.artistsEditedByUser) {
+                        val effectiveArtist = if (existing.metadataEditedByUser) existing.artist else extracted.artist
+                        artistRepository?.syncArtistsForSong(existing.id, effectiveArtist, respectUserOverride = true)
                     }
                     updated++
                 }
@@ -440,6 +447,7 @@ class MusicLibraryScanner(
             if (insertedId > 0L) {
                 genreRepository.attachEmbeddedGenresIfUnedited(insertedId, extracted.genres)
                 genreRepository.applyAlbumDefaultsToSongIfUnset(insertedId, extracted.album)
+                artistRepository?.syncArtistsForSong(insertedId, extracted.artist, respectUserOverride = true)
             }
             UpsertResult.ADDED
         } else {
@@ -471,6 +479,10 @@ class MusicLibraryScanner(
             )
             if (!existing.genresEditedByUser) {
                 genreRepository.attachEmbeddedGenresIfUnedited(existing.id, extracted.genres)
+            }
+            if (!existing.artistsEditedByUser) {
+                val effectiveArtist = if (existing.metadataEditedByUser) existing.artist else extracted.artist
+                artistRepository?.syncArtistsForSong(existing.id, effectiveArtist, respectUserOverride = true)
             }
             UpsertResult.UPDATED
         }

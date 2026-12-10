@@ -227,11 +227,31 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             .map { it.songId ?: it.songTitleSnapshot }
             .distinct()
             .size
-        val topArtistWeek = weekSessions
-            .filter { it.artistSnapshot.isNotBlank() && it.artistSnapshot != "Unknown Artist" }
-            .groupBy { it.artistSnapshot }
-            .maxByOrNull { (_, grp) -> grp.sumOf { it.actualListenedMs } }
-            ?.key
+        val weekArtistMs = mutableMapOf<String, Pair<String, Long>>()
+        weekSessions.forEach { session ->
+            val songCredits = session.songId?.let { id ->
+                songsById[id]?.let { com.example.artists.ArtistCreditResolver.creditsForSong(it) }
+            } ?: com.example.artists.ArtistCreditParser.parse(session.artistSnapshot).tokens.map {
+                com.example.artists.SongArtistCredit(
+                    name = it.name,
+                    normalizedKey = it.normalizedKey,
+                    position = it.position,
+                    isPrimary = it.isPrimary,
+                    role = it.role
+                )
+            }
+            songCredits
+                .filter { !com.example.artists.ArtistNormalizer.isPlaceholderArtist(it.name) }
+                .distinctBy { it.normalizedKey }
+                .forEach { credit ->
+                    val prev = weekArtistMs[credit.normalizedKey]
+                    weekArtistMs[credit.normalizedKey] = (prev?.first ?: credit.name) to
+                        ((prev?.second ?: 0L) + session.actualListenedMs)
+                }
+        }
+        val topArtistWeek = weekArtistMs.values
+            .maxByOrNull { it.second }
+            ?.first
 
         val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
         val topGenreMonth = GenreAnalyticsCalculator.computeBreakdown(

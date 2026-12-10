@@ -1,6 +1,7 @@
 package com.example.data.search
 
 import androidx.compose.runtime.Immutable
+import com.example.artists.ArtistCreditResolver
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.SongLyricsEntity
@@ -66,9 +67,11 @@ object UnifiedSearchEngine {
         val songsById = songs.associateBy { it.id }
 
         val trackMatches = songs.mapNotNull { song ->
+            val creditScore = ArtistCreditResolver.creditsForSong(song)
+                .maxOfOrNull { matchScore(it.name, trimmed) } ?: 0
             val score = maxOf(
                 matchScore(song.title, trimmed) * 3,
-                matchScore(song.artist, trimmed) * 2,
+                maxOf(matchScore(song.artist, trimmed), creditScore) * 2,
                 matchScore(song.album, trimmed) * 2,
                 matchScore(song.fileName, trimmed),
                 song.genres.maxOfOrNull { matchScore(it.name, trimmed) } ?: 0,
@@ -90,13 +93,25 @@ object UnifiedSearchEngine {
             }
             .sortedByDescending { matchScore(it.albumName, trimmed) }
 
-        val artistMatches = songs.groupBy { it.artist }
-            .filterKeys { it.contains(trimmed, ignoreCase = true) }
+        val artistAccumulator = LinkedHashMap<String, Pair<String, MutableList<Song>>>()
+        songs.forEach { song ->
+            ArtistCreditResolver.creditsForSong(song)
+                .distinctBy { it.normalizedKey }
+                .forEach { credit ->
+                    val entry = artistAccumulator.getOrPut(credit.normalizedKey) {
+                        credit.name to mutableListOf()
+                    }
+                    entry.second += song
+                }
+        }
+        val artistMatches = artistAccumulator.values
+            .filter { (name, _) -> name.contains(trimmed, ignoreCase = true) }
             .map { (artistName, grp) ->
+                val distinctSongs = grp.distinctBy { it.id }.sortedBy { it.title.lowercase() }
                 ArtistSearchHit(
                     artistName = artistName,
-                    albumCount = grp.map { it.album }.distinct().size,
-                    songs = grp.sortedBy { it.title.lowercase() }
+                    albumCount = distinctSongs.map { it.album }.distinct().size,
+                    songs = distinctSongs
                 )
             }
             .sortedByDescending { matchScore(it.artistName, trimmed) }

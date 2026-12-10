@@ -96,6 +96,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.ui.artists.ArtistCreditEditorDialog
+import com.example.ui.artists.ArtistManagerScreen
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.journal.JournalScreen
@@ -109,6 +111,7 @@ import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
 import com.example.ui.navigation.AlbumDetailRoute
 import com.example.ui.navigation.ArtistDetailRoute
+import com.example.ui.navigation.ArtistManagerRoute
 import com.example.ui.navigation.DiscoveryRoute
 import com.example.ui.navigation.DuplicatesRoute
 import com.example.ui.navigation.EqualizerRoute
@@ -437,6 +440,7 @@ private fun PersonalMusicRoot(
     var homeTagSong by remember { mutableStateOf<Song?>(null) }
     var homePlaylistSong by remember { mutableStateOf<Song?>(null) }
     var homeDetailsSong by remember { mutableStateOf<Song?>(null) }
+    var homeArtistEditorSong by remember { mutableStateOf<Song?>(null) }
     var homeHistorySong by remember { mutableStateOf<Song?>(null) }
     var homeDeleteSong by remember { mutableStateOf<Song?>(null) }
     var quickJournalSong by remember { mutableStateOf<Song?>(null) }
@@ -666,6 +670,9 @@ private fun PersonalMusicRoot(
                         onOpenArtist = { artistName ->
                             navController.navigate(ArtistDetailRoute(artistName))
                         },
+                        onOpenArtistManager = {
+                            navController.navigate(ArtistManagerRoute)
+                        },
                         onOpenGlobalSearch = {
                             navController.navigate(SearchRoute) {
                                 launchSingleTop = true
@@ -871,6 +878,7 @@ private fun PersonalMusicRoot(
                         onOpenThemeStudio = { navController.navigate(ThemeStudioRoute) },
                         onOpenGenreManager = { navController.navigate(GenreManagerRoute) },
                         onOpenTagManager = { navController.navigate(TagManagerRoute) },
+                        onOpenArtistManager = { navController.navigate(ArtistManagerRoute) },
                         onOpenJournal = { navController.navigate(JournalRoute) },
                         onOpenDiscovery = { navController.navigate(DiscoveryRoute) },
                         onOpenDuplicates = { navController.navigate(DuplicatesRoute) },
@@ -880,6 +888,16 @@ private fun PersonalMusicRoot(
                         },
                         onImportBackup = {
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        }
+                    )
+                }
+
+                composable<ArtistManagerRoute> {
+                    ArtistManagerScreen(
+                        viewModel = settingsViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName))
                         }
                     )
                 }
@@ -1115,12 +1133,26 @@ private fun PersonalMusicRoot(
         SongDetailsDialog(
             song = freshSong,
             onEditGenres = { homeGenreSong = freshSong },
+            onEditArtistCredits = { homeArtistEditorSong = freshSong },
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 libraryViewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
             journalEntries = songJournalEntries,
             onWriteJournal = { quickJournalSong = freshSong },
             onDismiss = { homeDetailsSong = null }
+        )
+    }
+
+    homeArtistEditorSong?.let { target ->
+        val freshSong = libraryState.songs.firstOrNull { it.id == target.id } ?: target
+        ArtistCreditEditorDialog(
+            song = freshSong,
+            allArtists = libraryState.allArtists,
+            onSave = { specs, protectRaw, markUnresolved ->
+                libraryViewModel.setSongArtistsManual(freshSong.id, specs, protectRaw, markUnresolved)
+            },
+            onResetToAutoParse = { libraryViewModel.unlockAndReparseSongArtists(freshSong.id) },
+            onDismiss = { homeArtistEditorSong = null }
         )
     }
 

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tag
@@ -68,6 +69,7 @@ fun SettingsScreen(
     onOpenThemeStudio: () -> Unit,
     onOpenGenreManager: () -> Unit,
     onOpenTagManager: () -> Unit,
+    onOpenArtistManager: () -> Unit = {},
     onOpenJournal: () -> Unit = {},
     onOpenDiscovery: () -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
@@ -190,6 +192,31 @@ fun SettingsScreen(
                         Text("Hashtag Manager", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "${state.allTags.size} personal hashtags defined",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+        }
+
+        // Artist & Collaboration Manager Card
+        item {
+            ThemedCard(
+                onClick = onOpenArtistManager,
+                modifier = Modifier.testTag("settings_artist_manager_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Group, contentDescription = null, tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Artists & Collaborations", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${state.allArtists.size} canonical artists · ${state.ambiguousSongs.size} needing review",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.mutedText
                         )
@@ -398,6 +425,18 @@ fun SettingsScreen(
                         Text("Run Maintenance")
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { viewModel.inspectArtistRebuild() },
+                    shape = tokens.pillShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rebuild_artist_index_button")
+                ) {
+                    Icon(Icons.Default.Group, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Rebuild Artist Index")
+                }
             }
         }
 
@@ -498,6 +537,44 @@ fun SettingsScreen(
             preview = repairPreview,
             onConfirm = { viewModel.confirmLegacyHistoryRepair() },
             onDismiss = { viewModel.cancelLegacyHistoryRepair() }
+        )
+    }
+
+    state.pendingArtistRebuildPreview?.let { rebuildPreview ->
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelArtistRebuild() },
+            title = { Text("Rebuild Artist Index") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Re-parses track credits into individual artists while preserving playlists, listening history, and your manual artist edits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedText
+                    )
+                    Text("• Tracks to parse: ${rebuildPreview.songsToProcess} / ${rebuildPreview.totalSongs}", style = MaterialTheme.typography.bodySmall)
+                    Text("• User-edited tracks preserved: ${rebuildPreview.userLockedSongs}", style = MaterialTheme.typography.bodySmall)
+                    Text("• Estimated artist links: ${rebuildPreview.estimatedRelationships}", style = MaterialTheme.typography.bodySmall)
+                    Text("• Safe variant consolidations: ${rebuildPreview.safeConsolidations}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "• Flagged for manual review: ${rebuildPreview.ambiguousCredits.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (rebuildPreview.ambiguousCredits.isNotEmpty()) tokens.accent else tokens.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmArtistRebuild() },
+                    modifier = Modifier.testTag("settings_confirm_artist_rebuild_btn")
+                ) {
+                    Text("Rebuild Index")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelArtistRebuild() }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

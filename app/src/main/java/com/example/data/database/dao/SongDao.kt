@@ -9,7 +9,9 @@ import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.Update
+import com.example.data.database.entity.ArtistEntity
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.SongArtistCrossRef
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongTagEntity
@@ -37,7 +39,17 @@ data class SongWithRelations(
             entityColumn = "genreId"
         )
     )
-    val genres: List<GenreEntity>
+    val genres: List<GenreEntity>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "id",
+        associateBy = Junction(
+            value = SongArtistCrossRef::class,
+            parentColumn = "songId",
+            entityColumn = "artistId"
+        )
+    )
+    val artists: List<ArtistEntity> = emptyList()
 )
 
 @Dao
@@ -84,6 +96,15 @@ interface SongDao {
 
     @Query("UPDATE songs SET genresEditedByUser = :edited WHERE id IN (:songIds)")
     suspend fun markGenresEditedByUserBulk(songIds: List<Long>, edited: Boolean = true)
+
+    @Query("UPDATE songs SET artistsEditedByUser = :edited WHERE id = :songId")
+    suspend fun markArtistsEditedByUser(songId: Long, edited: Boolean = true)
+
+    @Query("UPDATE songs SET isArtistCreditAmbiguous = :ambiguous WHERE id = :songId")
+    suspend fun setArtistCreditAmbiguous(songId: Long, ambiguous: Boolean)
+
+    @Query("UPDATE songs SET artistsEditedByUser = :edited, isArtistCreditAmbiguous = :ambiguous WHERE id = :songId")
+    suspend fun updateArtistFlags(songId: Long, edited: Boolean, ambiguous: Boolean)
 
     @Query("UPDATE songs SET isAvailable = :isAvailable WHERE id = :id")
     suspend fun setAvailability(id: Long, isAvailable: Boolean)

@@ -5,12 +5,20 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.analytics.LegacyHistoryRepairPreview
+import com.example.artists.ArtistOperationResult
+import com.example.artists.ArtistRebuildPreview
+import com.example.artists.ArtistRole
 import com.example.backup.BackupPreview
 import com.example.backup.LibraryMaintenanceWorker
 import com.example.backup.RestoreMode
 import com.example.core.AppContainer
+import com.example.data.database.entity.ArtistAliasEntity
+import com.example.data.database.entity.ArtistEntity
+import com.example.data.database.entity.ArtistExceptionEntity
 import com.example.data.database.entity.GenreEntity
+import com.example.data.database.entity.SongArtistCrossRef
 import com.example.data.database.entity.TagEntity
+import com.example.data.model.Song
 import com.example.data.model.UserSettings
 import com.example.data.repository.GenreOperationResult
 import com.example.themes.AppThemeConfig
@@ -34,6 +42,14 @@ data class SettingsUiState(
     val genreUsageCounts: Map<Long, Int> = emptyMap(),
     val pendingBackupPreview: BackupPreview? = null,
     val pendingHistoryRepairPreview: LegacyHistoryRepairPreview? = null,
+    val pendingArtistRebuildPreview: ArtistRebuildPreview? = null,
+    val allArtists: List<ArtistEntity> = emptyList(),
+    val artistCrossRefs: List<SongArtistCrossRef> = emptyList(),
+    val artistAliases: List<ArtistAliasEntity> = emptyList(),
+    val artistExceptions: List<ArtistExceptionEntity> = emptyList(),
+    val ambiguousSongs: List<Song> = emptyList(),
+    val canUndoArtistEdit: Boolean = false,
+    val undoArtistEditLabel: String? = null,
     val statusMessage: String? = null
 )
 
@@ -42,6 +58,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     private val statusMessage = MutableStateFlow<String?>(null)
     private val pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
     private val pendingHistoryRepairPreview = MutableStateFlow<LegacyHistoryRepairPreview?>(null)
+    private val pendingArtistRebuildPreview = MutableStateFlow<ArtistRebuildPreview?>(null)
     private var pendingBackupUri: Uri? = null
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -53,6 +70,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.genreRepository.allSongGenres,
         pendingBackupPreview,
         pendingHistoryRepairPreview,
+        pendingArtistRebuildPreview,
+        container.artistRepository.allArtists,
+        container.artistRepository.allSongArtistCrossRefs,
+        container.artistRepository.allAliases,
+        container.artistRepository.allExceptions,
+        container.musicRepository.observeAllSongs(),
+        container.artistRepository.canUndo,
+        container.artistRepository.lastUndoDescription,
         statusMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -68,9 +93,25 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         val songGenres = values[5] as List<com.example.data.database.entity.SongGenreCrossRef>
         val preview = values[6] as BackupPreview?
         val repairPreview = values[7] as LegacyHistoryRepairPreview?
-        val msg = values[8] as String?
+        val artistRebuildPreview = values[8] as ArtistRebuildPreview?
+        @Suppress("UNCHECKED_CAST")
+        val artists = values[9] as List<ArtistEntity>
+        @Suppress("UNCHECKED_CAST")
+        val crossRefs = values[10] as List<SongArtistCrossRef>
+        @Suppress("UNCHECKED_CAST")
+        val aliases = values[11] as List<ArtistAliasEntity>
+        @Suppress("UNCHECKED_CAST")
+        val exceptions = values[12] as List<ArtistExceptionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val songs = values[13] as List<Song>
+        val canUndo = values[14] as Boolean
+        val undoLabel = values[15] as String?
+        val msg = values[16] as String?
 
         val counts = songGenres.groupingBy { it.genreId }.eachCount()
+        val flaggedSongs = songs.filter {
+            it.isArtistCreditAmbiguous || it.artistCredits.any { c -> c.isUnresolved }
+        }
 
         SettingsUiState(
             settings = settings,
@@ -81,6 +122,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             genreUsageCounts = counts,
             pendingBackupPreview = preview,
             pendingHistoryRepairPreview = repairPreview,
+            pendingArtistRebuildPreview = artistRebuildPreview,
+            allArtists = artists,
+            artistCrossRefs = crossRefs,
+            artistAliases = aliases,
+            artistExceptions = exceptions,
+            ambiguousSongs = flaggedSongs,
+            canUndoArtistEdit = canUndo,
+            undoArtistEditLabel = undoLabel,
             statusMessage = msg
         )
     }.flowOn(Dispatchers.Default).stateIn(
@@ -342,6 +391,151 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 statusMessage.value = "Rescan complete: ${res.totalAvailableCount} available tracks (${res.addedCount} added)."
             }.onFailure { err ->
                 statusMessage.value = "Rescan failed: ${err.message}"
+            }
+        }
+    }
+
+    fun inspectArtistRebuild(includeUserEdited: Boolean = false) {
+        viewModelScope.launch {
+            runCatching {
+                container.artistRepository.previewRebuildArtistIndex(includeUserEdited)
+            }.onSuccess { preview ->
+                pendingArtistRebuildPreview.value = preview
+            }.onFailure { err ->
+                statusMessage.value = "Could not inspect artist index: ${err.message}"
+            }
+        }
+    }
+
+    fun confirmArtistRebuild(forceOverwrite: Boolean = false) {
+        pendingArtistRebuildPreview.value = null
+        viewModelScope.launch {
+            runCatching {
+                container.artistRepository.rebuildArtistIndex(forceOverwrite)
+            }.onSuccess { res ->
+                statusMessage.value =
+                    "Artist index rebuilt: ${res.songsProcessed} tracks processed, ${res.relationshipsCreated} links, ${res.skippedUserEdited} user-edited preserved, ${res.ambiguousCreditsCount} flagged for review."
+            }.onFailure { err ->
+                statusMessage.value = "Artist rebuild failed: ${err.message}"
+            }
+        }
+    }
+
+    fun cancelArtistRebuild() {
+        pendingArtistRebuildPreview.value = null
+    }
+
+    fun renameArtist(artistId: Long, newName: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.renameArtist(artistId, newName)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun mergeArtists(sourceArtistId: Long, targetArtistId: Long, registerSourceAsAlias: Boolean = true) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.mergeArtists(sourceArtistId, targetArtistId, registerSourceAsAlias)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun addArtistAlias(artistId: Long, aliasName: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.addAlias(artistId, aliasName)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun removeArtistAlias(aliasId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.removeAlias(aliasId)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun addProtectedArtistException(rawCredit: String) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.addProtectedException(rawCredit)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun removeProtectedArtistException(exceptionId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.removeProtectedException(exceptionId)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun setSongArtistsManual(
+        songId: Long,
+        artistSpecs: List<Pair<String, ArtistRole>>,
+        protectRawCredit: Boolean = false,
+        markUnresolved: Boolean = false
+    ) {
+        viewModelScope.launch {
+            when (
+                val res = container.artistRepository.setSongArtistsManual(
+                    songId = songId,
+                    artistSpecs = artistSpecs,
+                    protectRawCreditAsException = protectRawCredit,
+                    markUnresolved = markUnresolved
+                )
+            ) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun removeArtistFromSong(songId: Long, artistId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.removeArtistFromSong(songId, artistId)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusBannerOrMessage(res.message)
+            }
+        }
+    }
+
+    private fun statusBannerOrMessage(message: String) {
+        statusMessage.value = message
+    }
+
+    fun markSongCreditUnresolved(songId: Long, unresolved: Boolean) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.markSongCreditUnresolved(songId, unresolved)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun unlockAndReparseSongArtists(songId: Long) {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.unlockAndReparseSong(songId)) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
+            }
+        }
+    }
+
+    fun undoLastArtistAction() {
+        viewModelScope.launch {
+            when (val res = container.artistRepository.undoLastAction()) {
+                is ArtistOperationResult.Success -> statusMessage.value = res.message
+                is ArtistOperationResult.Error -> statusMessage.value = res.message
             }
         }
     }

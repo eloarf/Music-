@@ -1,7 +1,9 @@
 package com.example.data.repository
 
 import com.example.analytics.GenreAnalyticsCalculator
+import com.example.artists.ArtistCreditResolver
 import com.example.core.FormatUtils
+import com.example.data.database.dao.ArtistDao
 import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.ListeningDao
 import com.example.data.database.dao.PlaylistDao
@@ -36,21 +38,60 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-class MusicRepository(private val songDao: SongDao) {
-    fun observeAllSongs(): Flow<List<Song>> =
-        songDao.observeAllSongsWithRelations()
-            .map { list -> list.map { rel -> rel.song.toDomain(rel.tags, rel.genres) } }
-            .flowOn(Dispatchers.Default)
+class MusicRepository(
+    private val songDao: SongDao,
+    private val artistDao: ArtistDao? = null,
+    private val artistRepository: ArtistRepository? = null
+) {
+    private val crossRefsBySongFlow = artistDao?.observeAllSongArtistCrossRefs()
+        ?.map { refs -> refs.groupBy { it.songId } }
+        ?: flowOf(emptyMap())
 
-    fun observeAvailableSongs(): Flow<List<Song>> =
-        songDao.observeAvailableSongsWithRelations()
-            .map { list -> list.map { rel -> rel.song.toDomain(rel.tags, rel.genres) } }
-            .flowOn(Dispatchers.Default)
+    private val protectedCreditsFlow = artistDao?.observeAllExceptions()
+        ?.map { list -> list.map { it.normalizedCredit }.toSet() }
+        ?: flowOf(emptySet())
+
+    fun observeAllSongs(): Flow<List<Song>> = combine(
+        songDao.observeAllSongsWithRelations(),
+        crossRefsBySongFlow,
+        protectedCreditsFlow
+    ) { list, refsBySong, protections ->
+        list.map { rel ->
+            val credits = ArtistCreditResolver.buildOrderedCredits(
+                song = rel.song,
+                artists = rel.artists,
+                crossRefsForSong = refsBySong[rel.song.id].orEmpty(),
+                protectedExceptions = protections
+            )
+            rel.song.toDomain(rel.tags, rel.genres, rel.artists, credits)
+        }
+    }.flowOn(Dispatchers.Default)
+
+    fun observeAvailableSongs(): Flow<List<Song>> = combine(
+        songDao.observeAvailableSongsWithRelations(),
+        crossRefsBySongFlow,
+        protectedCreditsFlow
+    ) { list, refsBySong, protections ->
+        list.map { rel ->
+            val credits = ArtistCreditResolver.buildOrderedCredits(
+                song = rel.song,
+                artists = rel.artists,
+                crossRefsForSong = refsBySong[rel.song.id].orEmpty(),
+                protectedExceptions = protections
+            )
+            rel.song.toDomain(rel.tags, rel.genres, rel.artists, credits)
+        }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun getSongById(id: Long): SongEntity? = songDao.getSongById(id)
 
-    suspend fun getSongWithRelationsById(id: Long): Song? =
-        songDao.getSongWithRelationsById(id)?.let { it.song.toDomain(it.tags, it.genres) }
+    suspend fun getSongWithRelationsById(id: Long): Song? {
+        val rel = songDao.getSongWithRelationsById(id) ?: return null
+        val refs = artistDao?.getCrossRefsForSongOnce(id).orEmpty()
+        val protections = artistDao?.getAllExceptionsOnce()?.map { it.normalizedCredit }?.toSet().orEmpty()
+        val credits = ArtistCreditResolver.buildOrderedCredits(rel.song, rel.artists, refs, protections)
+        return rel.song.toDomain(rel.tags, rel.genres, rel.artists, credits)
+    }
 
     suspend fun getAllSongsOnce(): List<SongEntity> = songDao.getAllSongsOnce()
 
@@ -63,16 +104,20 @@ class MusicRepository(private val songDao: SongDao) {
         year: Int
     ) {
         val current = songDao.getSongById(songId) ?: return
+        val newArtist = artist.trim().ifEmpty { "Unknown Artist" }
         songDao.updateSong(
             current.copy(
                 title = title.trim().ifEmpty { current.title },
-                artist = artist.trim().ifEmpty { "Unknown Artist" },
-                albumArtist = albumArtist.trim().ifEmpty { artist.trim().ifEmpty { "Unknown Artist" } },
+                artist = newArtist,
+                albumArtist = albumArtist.trim().ifEmpty { newArtist },
                 album = album.trim().ifEmpty { "Unknown Album" },
                 year = year.coerceAtLeast(0),
                 metadataEditedByUser = true
             )
         )
+        if (!current.artistsEditedByUser) {
+            artistRepository?.syncArtistsForSong(songId, newArtist, respectUserOverride = true)
+        }
     }
 
     suspend fun deleteSongFromLibrary(id: Long) {
@@ -416,7 +461,8 @@ class TagRepository(private val tagDao: TagDao) {
 class AnalyticsRepository(
     private val listeningDao: ListeningDao,
     private val songDao: SongDao,
-    private val genreDao: GenreDao
+    private val genreDao: GenreDao,
+    private val artistDao: ArtistDao? = null
 ) {
     fun observeAvailableSessionYears(): Flow<List<Int>> =
         listeningDao.observeAvailableSessionYears()
@@ -432,14 +478,38 @@ class AnalyticsRepository(
         } else {
             listeningDao.observeAllSessions()
         }
+        val artistsFlow = artistDao?.observeAllArtists() ?: flowOf(emptyList())
+        val aliasesFlow = artistDao?.observeAllAliases() ?: flowOf(emptyList())
+        val exceptionsFlow = artistDao?.observeAllExceptions() ?: flowOf(emptyList())
+
         return combine(
             sessionsFlow,
             listeningDao.observeAllDailySummaries(),
             songDao.observeAllSongsWithRelations(),
-            genreDao.observeAllGenres()
-        ) { sessions, dailySummaries, songsWithRelations, allGenres ->
+            genreDao.observeAllGenres(),
+            artistsFlow,
+            aliasesFlow,
+            exceptionsFlow
+        ) { values ->
+            @Suppress("UNCHECKED_CAST")
+            val sessions = values[0] as List<ListeningSessionEntity>
+            @Suppress("UNCHECKED_CAST")
+            val dailySummaries = values[1] as List<DailyListeningSummaryEntity>
+            @Suppress("UNCHECKED_CAST")
+            val songsWithRelations = values[2] as List<com.example.data.database.dao.SongWithRelations>
+            @Suppress("UNCHECKED_CAST")
+            val allGenres = values[3] as List<com.example.data.database.entity.GenreEntity>
+            @Suppress("UNCHECKED_CAST")
+            val allArtists = values[4] as List<com.example.data.database.entity.ArtistEntity>
+            @Suppress("UNCHECKED_CAST")
+            val allAliases = values[5] as List<com.example.data.database.entity.ArtistAliasEntity>
+            @Suppress("UNCHECKED_CAST")
+            val allExceptions = values[6] as List<com.example.data.database.entity.ArtistExceptionEntity>
+
             val songsById = songsWithRelations.associateBy { it.song.id }
             val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
+            val aliasMap = ArtistCreditResolver.buildAliasMap(allArtists, allAliases)
+            val protections = allExceptions.map { it.normalizedCredit }.toSet()
 
             val totalMs = sessions.sumOf { it.actualListenedMs }
             val qualified = sessions.count {
@@ -449,7 +519,33 @@ class AnalyticsRepository(
             val completed = sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED }
             val skipped = sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_SKIPPED }
             val uniqueSongs = sessions.map { it.songId ?: it.songTitleSnapshot }.toSet().size
-            val uniqueArtists = sessions.map { it.artistSnapshot }.filter { it.isNotBlank() }.toSet().size
+
+            data class ArtistStatsAcc(
+                var displayName: String,
+                var totalMs: Long = 0L,
+                var playCount: Int = 0,
+                val trackKeys: MutableSet<String> = HashSet(),
+                var artworkPath: String? = null
+            )
+            val artistAcc = LinkedHashMap<String, ArtistStatsAcc>()
+            sessions.forEach { session ->
+                val resolved = ArtistCreditResolver.resolveSessionArtists(
+                    session = session,
+                    songsById = songsById,
+                    aliasMap = aliasMap,
+                    protectedExceptions = protections
+                )
+                val art = session.songId?.let { songsById[it]?.song?.artworkPath }
+                val trackKey = session.songId?.let { "id:$it" } ?: session.songTitleSnapshot.lowercase()
+                resolved.forEach { (normKey, displayName) ->
+                    val entry = artistAcc.getOrPut(normKey) { ArtistStatsAcc(displayName = displayName) }
+                    entry.totalMs += session.actualListenedMs
+                    entry.playCount += 1
+                    entry.trackKeys += trackKey
+                    if (entry.artworkPath == null && art != null) entry.artworkPath = art
+                }
+            }
+            val uniqueArtists = artistAcc.size
 
             val topSongs = sessions
                 .groupBy { it.songId ?: (-1L * it.songTitleSnapshot.hashCode()) }
@@ -469,17 +565,14 @@ class AnalyticsRepository(
                 .sortedByDescending { it.totalMs }
                 .take(10)
 
-            val topArtists = sessions
-                .filter { it.artistSnapshot.isNotBlank() && it.artistSnapshot != "Unknown Artist" }
-                .groupBy { it.artistSnapshot }
-                .map { (artist, group) ->
-                    val art = group.firstNotNullOfOrNull { s -> s.songId?.let { songsById[it]?.song?.artworkPath } }
+            val topArtists = artistAcc.values
+                .map { acc ->
                     TopEntityStat(
-                        name = artist,
-                        subtitle = "${group.map { it.songTitleSnapshot }.toSet().size} tracks",
-                        playCount = group.size,
-                        totalMs = group.sumOf { it.actualListenedMs },
-                        artworkPath = art
+                        name = acc.displayName,
+                        subtitle = "${acc.trackKeys.size} tracks",
+                        playCount = acc.playCount,
+                        totalMs = acc.totalMs,
+                        artworkPath = acc.artworkPath
                     )
                 }
                 .sortedByDescending { it.totalMs }
@@ -821,7 +914,18 @@ class AnalyticsRepository(
                 it.completionStatus == ListeningSessionEntity.STATUS_PARTIAL
         }
         val uniqueSongs = daySessions.map { it.songId ?: it.songTitleSnapshot }.toSet().size
-        val uniqueArtists = daySessions.map { it.artistSnapshot }.filter { it.isNotBlank() }.toSet().size
+        val songsById = songDao.getAllSongsWithRelationsOnce().associateBy { it.song.id }
+        val aliasMap = if (artistDao != null) {
+            ArtistCreditResolver.buildAliasMap(artistDao.getAllArtistsOnce(), artistDao.getAllAliasesOnce())
+        } else emptyMap()
+        val protections = artistDao?.getAllExceptionsOnce()?.map { it.normalizedCredit }?.toSet().orEmpty()
+        val uniqueArtists = daySessions
+            .flatMap { s ->
+                ArtistCreditResolver.resolveSessionArtists(s, songsById, aliasMap, protections)
+                    .map { it.first }
+            }
+            .toSet()
+            .size
         listeningDao.upsertDailySummary(
             DailyListeningSummaryEntity(
                 date = dateKey,

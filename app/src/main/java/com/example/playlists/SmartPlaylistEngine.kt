@@ -95,7 +95,8 @@ object SmartPlaylistEngine {
             }
             if (artistNeedle.isNotEmpty()) {
                 checks += (song.artist.contains(artistNeedle, ignoreCase = true) ||
-                    song.albumArtist.contains(artistNeedle, ignoreCase = true))
+                    song.albumArtist.contains(artistNeedle, ignoreCase = true) ||
+                    song.artistCredits.any { it.name.contains(artistNeedle, ignoreCase = true) })
             }
             if (albumNeedle.isNotEmpty()) {
                 checks += song.album.contains(albumNeedle, ignoreCase = true)

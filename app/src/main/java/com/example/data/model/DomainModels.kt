@@ -1,6 +1,8 @@
 package com.example.data.model
 
 import androidx.compose.runtime.Immutable
+import com.example.artists.SongArtistCredit
+import com.example.data.database.entity.ArtistEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
@@ -103,13 +105,19 @@ data class Song(
     val rating: Int = 0,
     val isFavorite: Boolean = false,
     val folderPath: String = "",
+    val artistsEditedByUser: Boolean = false,
+    val isArtistCreditAmbiguous: Boolean = false,
     val tags: List<TagEntity> = emptyList(),
-    val genres: List<GenreEntity> = emptyList()
+    val genres: List<GenreEntity> = emptyList(),
+    val artists: List<ArtistEntity> = emptyList(),
+    val artistCredits: List<SongArtistCredit> = emptyList()
 )
 
 fun SongEntity.toDomain(
     tags: List<TagEntity> = emptyList(),
-    genres: List<GenreEntity> = emptyList()
+    genres: List<GenreEntity> = emptyList(),
+    artists: List<ArtistEntity> = emptyList(),
+    artistCredits: List<SongArtistCredit> = emptyList()
 ): Song = Song(
     id = id,
     audioUri = audioUri,
@@ -134,8 +142,12 @@ fun SongEntity.toDomain(
     rating = rating,
     isFavorite = isFavorite,
     folderPath = folderPath,
+    artistsEditedByUser = artistsEditedByUser,
+    isArtistCreditAmbiguous = isArtistCreditAmbiguous,
     tags = tags,
-    genres = genres
+    genres = genres,
+    artists = artists,
+    artistCredits = artistCredits
 )
 
 @Immutable

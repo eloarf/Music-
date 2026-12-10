@@ -537,6 +537,7 @@ fun CreatePlaylistDialog(
 fun SongDetailsDialog(
     song: Song,
     onEditGenres: (() -> Unit)? = null,
+    onEditArtistCredits: (() -> Unit)? = null,
     onSaveMetadata: ((title: String, artist: String, albumArtist: String, album: String, year: Int) -> Unit)? = null,
     journalEntries: List<JournalEntryEntity> = emptyList(),
     onWriteJournal: (() -> Unit)? = null,
@@ -612,6 +613,11 @@ fun SongDetailsDialog(
                 } else {
                     DetailRow("Title", song.title)
                     DetailRow("Artist", song.artist)
+                    if (song.albumArtist.isNotBlank() &&
+                        !song.albumArtist.equals(song.artist, ignoreCase = true)
+                    ) {
+                        DetailRow("Album Artist", song.albumArtist)
+                    }
                     DetailRow("Album", song.album)
                     if (song.year > 0) DetailRow("Year", song.year.toString())
                     DetailRow("Format", song.audioFormat)
@@ -620,6 +626,48 @@ fun SongDetailsDialog(
                     DetailRow("File Name", song.fileName)
                     DetailRow("Source", song.sourceType)
                     DetailRow("Status", if (song.isAvailable) "Available on device" else "Unavailable (missing)")
+
+                    val credits = com.example.artists.ArtistCreditResolver.creditsForSong(song)
+                    if (credits.isNotEmpty() || onEditArtistCredits != null) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Linked Artists (${credits.size})", style = MaterialTheme.typography.labelLarge)
+                            if (onEditArtistCredits != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onEditArtistCredits()
+                                    },
+                                    shape = tokens.pillShape,
+                                    modifier = Modifier.testTag("details_edit_artists_btn")
+                                ) {
+                                    Text("Fix Artists")
+                                }
+                            }
+                        }
+                        if (credits.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                credits.forEach { credit ->
+                                    val roleSuffix = if (credit.role == com.example.artists.ArtistRole.FEATURED) " (feat.)" else ""
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(tokens.pillShape)
+                                            .background(tokens.surfaceVariant)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("${credit.name}$roleSuffix", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Row(

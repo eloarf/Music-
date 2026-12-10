@@ -61,3 +61,6 @@ object SearchRoute
 
 @Serializable
 object EqualizerRoute
+
+@Serializable
+object ArtistManagerRoute

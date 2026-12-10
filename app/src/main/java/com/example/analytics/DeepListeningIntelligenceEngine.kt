@@ -1,6 +1,8 @@
 package com.example.analytics
 
 import androidx.compose.runtime.Immutable
+import com.example.artists.ArtistCreditResolver
+import com.example.artists.ArtistNormalizer
 import com.example.data.database.dao.SongWithRelations
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.model.GenreAnalyticsStat
@@ -615,22 +617,23 @@ object DeepListeningIntelligenceEngine {
         songsById: Map<Long, SongWithRelations>,
         timeZone: TimeZone = TimeZone.getDefault()
     ): ArtistIntelligenceProfile? {
-        val targetNorm = artistName.trim().lowercase(Locale.US)
+        val targetNorm = ArtistNormalizer.normalizeKey(artistName)
         if (targetNorm.isEmpty()) return null
 
         val artistSongs = songsById.values.filter { rel ->
-            rel.song.artist.trim().lowercase(Locale.US) == targetNorm
+            ArtistCreditResolver.matchesArtist(rel, artistName)
         }
         val artistSessions = allSessions.filter { s ->
-            val songArtist = s.songId?.let { songsById[it]?.song?.artist } ?: s.artistSnapshot
-            songArtist.trim().lowercase(Locale.US) == targetNorm
+            ArtistCreditResolver.resolveSessionArtists(s, songsById).any { it.first == targetNorm }
         }
 
         if (artistSongs.isEmpty() && artistSessions.isEmpty()) return null
 
-        val displayName = artistSongs.firstOrNull()?.song?.artist
-            ?: artistSessions.firstOrNull()?.artistSnapshot
-            ?: artistName
+        val displayName = artistSongs
+            .flatMap { it.artists }
+            .firstOrNull { it.normalizedKey == targetNorm }
+            ?.name
+            ?: ArtistNormalizer.cleanDisplayName(artistName).ifBlank { artistName }
 
         val totalMs = artistSessions.sumOf { it.actualListenedMs.coerceAtLeast(0L) }
         val qualified = artistSessions.count { AnalyticsTimeUtils.resolvedIsQualifiedPlay(it) }
@@ -1039,9 +1042,9 @@ object DeepListeningIntelligenceEngine {
                 ?: "t:${s.songTitleSnapshot.trim().lowercase(Locale.US)}||${s.artistSnapshot.trim().lowercase(Locale.US)}"
             firstQualifiedByTrack.putIfAbsent(trackKey, s)
 
-            val artist = (song?.artist ?: s.artistSnapshot).trim()
-            if (artist.isNotBlank() && artist != "Unknown Artist") {
-                firstQualifiedByArtist.putIfAbsent(artist.lowercase(Locale.US), s.sessionStart)
+            val resolvedArtists = ArtistCreditResolver.resolveSessionArtists(s, songsById)
+            resolvedArtists.forEach { (normKey, _) ->
+                firstQualifiedByArtist.putIfAbsent(normKey, s.sessionStart)
             }
             val album = (song?.album ?: s.albumSnapshot).trim()
             if (album.isNotBlank() && album != "Unknown Album") {
@@ -1364,11 +1367,12 @@ object DeepListeningIntelligenceEngine {
     ): Map<String, Pair<String, Long>> {
         val acc = HashMap<String, Pair<String, Long>>()
         sessions.forEach { s ->
-            val raw = (s.songId?.let { songsById[it]?.song?.artist } ?: s.artistSnapshot).trim()
-            if (raw.isBlank() || raw == "Unknown Artist") return@forEach
-            val key = raw.lowercase(Locale.US)
-            val prev = acc[key]
-            acc[key] = (prev?.first ?: raw) to ((prev?.second ?: 0L) + s.actualListenedMs.coerceAtLeast(0L))
+            val resolved = ArtistCreditResolver.resolveSessionArtists(s, songsById)
+            val listened = s.actualListenedMs.coerceAtLeast(0L)
+            resolved.forEach { (key, displayName) ->
+                val prev = acc[key]
+                acc[key] = (prev?.first ?: displayName) to ((prev?.second ?: 0L) + listened)
+            }
         }
         return acc
     }

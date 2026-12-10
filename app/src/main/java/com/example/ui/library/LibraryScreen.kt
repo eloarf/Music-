@@ -110,6 +110,7 @@ fun LibraryScreen(
     onOpenLyrics: (Long) -> Unit = {},
     onOpenJournalForSong: (Song) -> Unit = {},
     onOpenArtist: ((String) -> Unit)? = null,
+    onOpenArtistManager: () -> Unit = {},
     onOpenGlobalSearch: () -> Unit = {},
     onAddMultipleToQueue: (List<Song>) -> Unit = {},
     onDeleteFilePermanently: ((Song) -> Unit)? = null
@@ -121,6 +122,7 @@ fun LibraryScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var actionSong by remember { mutableStateOf<Song?>(null) }
     var genreDialogSong by remember { mutableStateOf<Song?>(null) }
+    var editArtistsSong by remember { mutableStateOf<Song?>(null) }
     var showBulkGenresDialog by remember { mutableStateOf(false) }
     var showBulkPlaylistDialog by remember { mutableStateOf(false) }
     var showBulkTagDialog by remember { mutableStateOf(false) }
@@ -608,9 +610,36 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.ARTISTS -> {
+                    item(key = "artists_manager_bar") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenArtistManager,
+                                shape = tokens.pillShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("library_manage_artists_btn")
+                            ) {
+                                Icon(Icons.Default.Person, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Manage Artists & Merges")
+                            }
+                            if (state.canUndoArtistEdit) {
+                                TextButton(
+                                    onClick = { viewModel.undoLastArtistEdit() },
+                                    modifier = Modifier.testTag("library_undo_artist_btn")
+                                ) {
+                                    Text("Undo")
+                                }
+                            }
+                        }
+                    }
                     items(
                         items = state.artists,
-                        key = { it.name },
+                        key = { it.normalizedKey.ifEmpty { it.name.lowercase() } },
                         contentType = { "artist_card" }
                     ) { artist ->
                         ThemedCard(
@@ -632,9 +661,28 @@ fun LibraryScreen(
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(artist.name, style = MaterialTheme.typography.titleMedium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = artist.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (artist.isUnresolved || artist.hasAmbiguousTracks) {
+                                            Text(
+                                                text = "Review",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.accent
+                                            )
+                                        }
+                                    }
+                                    val collabNote = if (artist.collabCount > 0) " (${artist.collabCount} collabs)" else ""
                                     Text(
-                                        "${artist.songs.size} tracks · ${artist.albumCount} albums",
+                                        "${artist.songs.size} tracks$collabNote · ${artist.albumCount} albums",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.mutedText
                                     )
@@ -1011,10 +1059,24 @@ fun LibraryScreen(
         SongDetailsDialog(
             song = freshSong,
             onEditGenres = { genreDialogSong = freshSong },
+            onEditArtistCredits = { editArtistsSong = freshSong },
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
             onDismiss = { detailsSong = null }
+        )
+    }
+
+    editArtistsSong?.let { target ->
+        val freshSong = state.songs.firstOrNull { it.id == target.id } ?: target
+        com.example.ui.artists.ArtistCreditEditorDialog(
+            song = freshSong,
+            allArtists = state.allArtists,
+            onSave = { specs, protectRaw, markUnresolved ->
+                viewModel.setSongArtistsManual(freshSong.id, specs, protectRaw, markUnresolved)
+            },
+            onResetToAutoParse = { viewModel.unlockAndReparseSongArtists(freshSong.id) },
+            onDismiss = { editArtistsSong = null }
         )
     }
 

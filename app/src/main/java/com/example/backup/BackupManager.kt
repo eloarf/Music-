@@ -3,8 +3,12 @@ package com.example.backup
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.example.artists.ArtistCreditParser
 import com.example.data.database.AppDatabase
 import com.example.data.database.entity.AlbumDefaultGenreEntity
+import com.example.data.database.entity.ArtistAliasEntity
+import com.example.data.database.entity.ArtistEntity
+import com.example.data.database.entity.ArtistExceptionEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.JournalEntryEntity
@@ -12,6 +16,7 @@ import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SavedQueueEntity
+import com.example.data.database.entity.SongArtistCrossRef
 import com.example.data.database.entity.SongGenreCrossRef
 import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.database.entity.SongTagEntity
@@ -37,7 +42,9 @@ data class SongMetadataOverrideBackup(
     val album: String? = null,
     val year: Int? = null,
     val metadataEditedByUser: Boolean = false,
-    val genresEditedByUser: Boolean = false
+    val genresEditedByUser: Boolean = false,
+    val artistsEditedByUser: Boolean = false,
+    val isArtistCreditAmbiguous: Boolean = false
 )
 
 @Serializable
@@ -53,6 +60,10 @@ data class PersonalMusicBackup(
     val genres: List<GenreEntity> = emptyList(),
     val songGenres: List<SongGenreCrossRef> = emptyList(),
     val albumDefaultGenres: List<AlbumDefaultGenreEntity> = emptyList(),
+    val artists: List<ArtistEntity> = emptyList(),
+    val songArtists: List<SongArtistCrossRef> = emptyList(),
+    val artistAliases: List<ArtistAliasEntity> = emptyList(),
+    val artistExceptions: List<ArtistExceptionEntity> = emptyList(),
     val songLyrics: List<SongLyricsEntity> = emptyList(),
     val journalEntries: List<JournalEntryEntity> = emptyList(),
     val listeningSessions: List<ListeningSessionEntity> = emptyList(),
@@ -120,6 +131,10 @@ class BackupManager(
         val genres = database.genreDao().getAllGenresOnce()
         val songGenres = database.genreDao().getAllSongGenresOnce()
         val albumDefaultGenres = database.genreDao().getAllAlbumDefaultGenresOnce()
+        val artists = database.artistDao().getAllArtistsOnce()
+        val songArtists = database.artistDao().getAllSongArtistCrossRefsOnce()
+        val artistAliases = database.artistDao().getAllAliasesOnce()
+        val artistExceptions = database.artistDao().getAllExceptionsOnce()
         val songLyrics = database.lyricsDao().getAllLyricsOnce()
             .filter { it.sourceType != SongLyricsEntity.SOURCE_NONE }
         val journalEntries = database.journalDao().getAllEntriesOnce()
@@ -130,7 +145,8 @@ class BackupManager(
         val settings = settingsRepository.getSettingsOnce()
 
         val overrides = songs.filter {
-            it.rating > 0 || it.isFavorite || it.metadataEditedByUser || it.genresEditedByUser
+            it.rating > 0 || it.isFavorite || it.metadataEditedByUser || it.genresEditedByUser ||
+                it.artistsEditedByUser || it.isArtistCreditAmbiguous
         }.map { song ->
             SongMetadataOverrideBackup(
                 audioUri = song.audioUri,
@@ -142,7 +158,9 @@ class BackupManager(
                 album = if (song.metadataEditedByUser) song.album else null,
                 year = if (song.metadataEditedByUser) song.year else null,
                 metadataEditedByUser = song.metadataEditedByUser,
-                genresEditedByUser = song.genresEditedByUser
+                genresEditedByUser = song.genresEditedByUser,
+                artistsEditedByUser = song.artistsEditedByUser,
+                isArtistCreditAmbiguous = song.isArtistCreditAmbiguous
             )
         }
 
@@ -157,6 +175,10 @@ class BackupManager(
             genres = genres,
             songGenres = songGenres,
             albumDefaultGenres = albumDefaultGenres,
+            artists = artists,
+            songArtists = songArtists,
+            artistAliases = artistAliases,
+            artistExceptions = artistExceptions,
             songLyrics = songLyrics,
             journalEntries = journalEntries,
             listeningSessions = sessions,
@@ -275,6 +297,10 @@ class BackupManager(
                 database.genreDao().getAllGenresOnce().forEach {
                     database.genreDao().deleteGenreById(it.id)
                 }
+                database.artistDao().clearAllSongArtistCrossRefs()
+                database.artistDao().clearAllAliases()
+                database.artistDao().clearAllExceptions()
+                database.artistDao().clearAllArtists()
                 database.lyricsDao().getAllLyricsOnce().forEach {
                     database.lyricsDao().deleteLyricsForSong(it.songId)
                 }
@@ -285,8 +311,15 @@ class BackupManager(
                 database.listeningDao().clearActiveCheckpoint()
                 database.listeningDao().clearAllDailySummaries()
                 allSongs.forEach { song ->
-                    if (song.rating != 0 || song.isFavorite) {
-                        database.songDao().updateSong(song.copy(rating = 0, isFavorite = false))
+                    if (song.rating != 0 || song.isFavorite || song.artistsEditedByUser || song.isArtistCreditAmbiguous) {
+                        database.songDao().updateSong(
+                            song.copy(
+                                rating = 0,
+                                isFavorite = false,
+                                artistsEditedByUser = false,
+                                isArtistCreditAmbiguous = false
+                            )
+                        )
                     }
                 }
             }
@@ -303,7 +336,9 @@ class BackupManager(
                     album = if (ov.metadataEditedByUser && !ov.album.isNullOrBlank()) ov.album else target.album,
                     year = if (ov.metadataEditedByUser && ov.year != null) ov.year else target.year,
                     metadataEditedByUser = target.metadataEditedByUser || ov.metadataEditedByUser,
-                    genresEditedByUser = target.genresEditedByUser || ov.genresEditedByUser
+                    genresEditedByUser = target.genresEditedByUser || ov.genresEditedByUser,
+                    artistsEditedByUser = target.artistsEditedByUser || ov.artistsEditedByUser,
+                    isArtistCreditAmbiguous = ov.isArtistCreditAmbiguous
                 )
                 database.songDao().updateSong(updated)
                 overridesRestored++
@@ -356,6 +391,64 @@ class BackupManager(
             }
             if (mappedAlbumDefaults.isNotEmpty()) {
                 database.genreDao().insertAlbumDefaultGenres(mappedAlbumDefaults)
+            }
+
+            // 3b. Restore Artists, SongArtists, Aliases & Protected Exceptions
+            val oldArtistIdToNewArtistId = mutableMapOf<Long, Long>()
+            backup.artists.forEach { artist ->
+                val existing = database.artistDao().getArtistByNormalizedKey(artist.normalizedKey)
+                val newId = existing?.id ?: database.artistDao().insertArtist(artist.copy(id = 0L))
+                if (newId > 0L) {
+                    oldArtistIdToNewArtistId[artist.id] = newId
+                }
+            }
+            if (backup.songArtists.isNotEmpty()) {
+                val restoredRefs = backup.songArtists.mapNotNull { sa ->
+                    val newSongId = oldIdToNewSongId[sa.songId]
+                    val newArtistId = oldArtistIdToNewArtistId[sa.artistId]
+                    if (newSongId != null && newArtistId != null) {
+                        sa.copy(songId = newSongId, artistId = newArtistId)
+                    } else null
+                }
+                if (restoredRefs.isNotEmpty()) {
+                    restoredRefs.groupBy { it.songId }.forEach { (songId, refs) ->
+                        database.artistDao().replaceArtistsForSong(songId, refs)
+                    }
+                }
+            } else if (mode == RestoreMode.REPLACE) {
+                // Backward-compatible v3 backup without artist entities: re-derive parsed artists cleanly
+                val artistCache = mutableMapOf<String, Long>()
+                database.songDao().getAllSongsOnce().forEach { song ->
+                    val parse = ArtistCreditParser.parse(song.artist)
+                    val refs = mutableListOf<SongArtistCrossRef>()
+                    parse.tokens.forEach { token ->
+                        val artistId = artistCache.getOrPut(token.normalizedKey) {
+                            database.artistDao().getArtistByNormalizedKey(token.normalizedKey)?.id
+                                ?: database.artistDao().insertArtist(
+                                    ArtistEntity(name = token.name, normalizedKey = token.normalizedKey)
+                                )
+                        }
+                        if (artistId > 0L) {
+                            refs += SongArtistCrossRef(
+                                songId = song.id,
+                                artistId = artistId,
+                                position = token.position,
+                                isPrimary = token.isPrimary,
+                                role = token.role.name
+                            )
+                        }
+                    }
+                    database.artistDao().replaceArtistsForSong(song.id, refs)
+                }
+            }
+            backup.artistAliases.forEach { alias ->
+                val newArtistId = oldArtistIdToNewArtistId[alias.artistId] ?: return@forEach
+                database.artistDao().insertAlias(alias.copy(id = 0L, artistId = newArtistId))
+            }
+            if (backup.artistExceptions.isNotEmpty()) {
+                database.artistDao().insertExceptions(
+                    backup.artistExceptions.map { it.copy(id = 0L) }
+                )
             }
 
             // 4. Restore Playlists & PlaylistSongs (preserving smartRulesJson)

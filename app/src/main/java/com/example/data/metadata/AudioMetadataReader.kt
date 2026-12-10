@@ -106,7 +106,7 @@ class AudioMetadataReader(private val context: Context) {
         val resolvedArtist = artist?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
             ?: fallbackArtist?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
             ?: "Unknown Artist"
-        val resolvedAlbumArtist = albumArtist?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedAlbumArtist = albumArtist?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
             ?: resolvedArtist
         val resolvedAlbum = album?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
             ?: fallbackAlbum?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }

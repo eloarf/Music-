@@ -1,6 +1,8 @@
 package com.example.analytics
 
 import androidx.compose.runtime.Immutable
+import com.example.artists.ArtistCreditResolver
+import com.example.data.database.dao.ArtistDao
 import com.example.data.database.dao.GenreDao
 import com.example.data.database.dao.JournalDao
 import com.example.data.database.dao.ListeningDao
@@ -79,7 +81,8 @@ class WrappedReportGenerator(
     private val songDao: SongDao,
     private val tagDao: TagDao,
     private val genreDao: GenreDao,
-    private val journalDao: JournalDao? = null
+    private val journalDao: JournalDao? = null,
+    private val artistDao: ArtistDao? = null
 ) {
     suspend fun generate(
         period: WrappedPeriod,
@@ -155,10 +158,33 @@ class WrappedReportGenerator(
         val completedCount = sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED }
         val completionPct = ((completedCount.toFloat() / sessions.size) * 100f).toInt().coerceIn(0, 100)
 
+        val aliasMap = if (artistDao != null) {
+            ArtistCreditResolver.buildAliasMap(artistDao.getAllArtistsOnce(), artistDao.getAllAliasesOnce())
+        } else emptyMap()
+        val protections = artistDao?.getAllExceptionsOnce()?.map { it.normalizedCredit }?.toSet().orEmpty()
+
         val uniqueSongs = sessions.map { it.songId ?: it.songTitleSnapshot }.toSet().size
-        val uniqueArtists = sessions.map { it.artistSnapshot }
-            .filter { it.isNotBlank() && it != "Unknown Artist" }
-            .toSet().size
+        data class WrappedArtistAcc(
+            val displayName: String,
+            var totalMs: Long = 0L,
+            var playCount: Int = 0,
+            val trackKeys: MutableSet<String> = HashSet(),
+            var artworkPath: String? = null
+        )
+        val wrappedArtistAcc = LinkedHashMap<String, WrappedArtistAcc>()
+        sessions.forEach { session ->
+            val resolved = ArtistCreditResolver.resolveSessionArtists(session, songsRelById, aliasMap, protections)
+            val art = session.songId?.let { songsRelById[it]?.song?.artworkPath }
+            val trackKey = session.songId?.let { "id:$it" } ?: session.songTitleSnapshot.lowercase()
+            resolved.forEach { (normKey, displayName) ->
+                val acc = wrappedArtistAcc.getOrPut(normKey) { WrappedArtistAcc(displayName) }
+                acc.totalMs += session.actualListenedMs
+                acc.playCount += 1
+                acc.trackKeys += trackKey
+                if (acc.artworkPath == null && art != null) acc.artworkPath = art
+            }
+        }
+        val uniqueArtists = wrappedArtistAcc.size
 
         val topSongs = sessions
             .groupBy { it.songId ?: (-1L * it.songTitleSnapshot.hashCode()) }
@@ -181,17 +207,14 @@ class WrappedReportGenerator(
             )
             .take(5)
 
-        val topArtists = sessions
-            .filter { it.artistSnapshot.isNotBlank() && it.artistSnapshot != "Unknown Artist" }
-            .groupBy { it.artistSnapshot }
-            .map { (artist, grp) ->
-                val art = grp.firstNotNullOfOrNull { s -> s.songId?.let { songsRelById[it]?.song?.artworkPath } }
+        val topArtists = wrappedArtistAcc.values
+            .map { acc ->
                 TopEntityStat(
-                    name = artist,
-                    subtitle = "${grp.map { it.songTitleSnapshot }.toSet().size} tracks",
-                    playCount = grp.size,
-                    totalMs = grp.sumOf { it.actualListenedMs },
-                    artworkPath = art
+                    name = acc.displayName,
+                    subtitle = "${acc.trackKeys.size} tracks",
+                    playCount = acc.playCount,
+                    totalMs = acc.totalMs,
+                    artworkPath = acc.artworkPath
                 )
             }
             .sortedWith(compareByDescending<TopEntityStat> { it.totalMs }.thenBy { it.name.lowercase() })

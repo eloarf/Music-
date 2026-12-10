@@ -7,6 +7,7 @@ import com.example.backup.BackupManager
 import com.example.data.database.AppDatabase
 import com.example.data.metadata.AudioMetadataReader
 import com.example.data.repository.AnalyticsRepository
+import com.example.data.repository.ArtistRepository
 import com.example.data.repository.GenreRepository
 import com.example.data.repository.JournalRepository
 import com.example.data.repository.LyricsRepository
@@ -22,7 +23,8 @@ import com.example.playback.PlaybackController
 class AppContainer(context: Context) {
     val database: AppDatabase = AppDatabase.create(context)
     val settingsRepository: SettingsRepository = SettingsRepository(context)
-    val musicRepository: MusicRepository = MusicRepository(database.songDao())
+    val artistRepository: ArtistRepository = ArtistRepository(database.artistDao(), database.songDao())
+    val musicRepository: MusicRepository = MusicRepository(database.songDao(), database.artistDao(), artistRepository)
     val playlistRepository: PlaylistRepository = PlaylistRepository(database.playlistDao(), database.songDao(), database.listeningDao())
     val savedQueueRepository: SavedQueueRepository = SavedQueueRepository(database.savedQueueDao(), database.songDao())
     val tagRepository: TagRepository = TagRepository(database.tagDao())
@@ -32,7 +34,8 @@ class AppContainer(context: Context) {
     val analyticsRepository: AnalyticsRepository = AnalyticsRepository(
         listeningDao = database.listeningDao(),
         songDao = database.songDao(),
-        genreDao = database.genreDao()
+        genreDao = database.genreDao(),
+        artistDao = database.artistDao()
     )
 
     val metadataReader: AudioMetadataReader = AudioMetadataReader(context)
@@ -41,7 +44,8 @@ class AppContainer(context: Context) {
         songDao = database.songDao(),
         metadataReader = metadataReader,
         genreRepository = genreRepository,
-        settingsRepository = settingsRepository
+        settingsRepository = settingsRepository,
+        artistRepository = artistRepository
     )
 
     val audioEffectsManager: AudioEffectsManager by lazy {
@@ -69,7 +73,8 @@ class AppContainer(context: Context) {
         songDao = database.songDao(),
         tagDao = database.tagDao(),
         genreDao = database.genreDao(),
-        journalDao = database.journalDao()
+        journalDao = database.journalDao(),
+        artistDao = database.artistDao()
     )
 
     val backupManager: BackupManager = BackupManager(
