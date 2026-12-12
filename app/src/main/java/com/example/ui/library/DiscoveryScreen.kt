@@ -62,6 +62,7 @@ fun DiscoveryScreen(
     playbackState: PlaybackUiState,
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onShuffleSongs: ((List<Song>, String) -> Unit)? = null,
     onOpenLyrics: (Long) -> Unit
 ) {
     val snapshot by viewModel.discoverySnapshot.collectAsStateWithLifecycle()
@@ -170,7 +171,14 @@ fun DiscoveryScreen(
                         Text("Play All")
                     }
                     OutlinedButton(
-                        onClick = { onPlaySongs(activeSongs.shuffled(), 0, "DISCOVERY:${selectedCategory.label}") },
+                        onClick = {
+                            val src = "DISCOVERY:${selectedCategory.label}"
+                            if (onShuffleSongs != null) {
+                                onShuffleSongs(activeSongs, src)
+                            } else {
+                                onPlaySongs(activeSongs.shuffled(), 0, src)
+                            }
+                        },
                         shape = tokens.pillShape,
                         modifier = Modifier.weight(1f)
                     ) {

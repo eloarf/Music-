@@ -335,17 +335,20 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val songs = container.playlistRepository.observeSongsForPlaylist(playlist.id).first()
             if (songs.isNotEmpty()) {
-                val ordered = if (shuffle) {
-                    withContext(Dispatchers.Default) { songs.shuffled() }
+                if (shuffle) {
+                    container.playbackController.playPlaylistShuffled(
+                        songs = songs,
+                        playlistId = playlist.id,
+                        playlistName = playlist.name
+                    )
                 } else {
-                    songs
+                    container.playbackController.playPlaylist(
+                        songs = songs,
+                        startIndex = 0,
+                        playlistId = playlist.id,
+                        playlistName = playlist.name
+                    )
                 }
-                container.playbackController.playPlaylist(
-                    songs = ordered,
-                    startIndex = 0,
-                    playlistId = playlist.id,
-                    playlistName = playlist.name
-                )
             }
         }
     }
@@ -402,10 +405,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     fun playAllShuffled() {
         val songs = uiState.value.allAvailableSongs
         if (songs.isEmpty()) return
-        viewModelScope.launch {
-            val shuffled = withContext(Dispatchers.Default) { songs.shuffled() }
-            container.playbackController.playSongs(shuffled, 0, "HOME_SHUFFLE")
-        }
+        container.playbackController.playShuffled(songs, "HOME_SHUFFLE")
     }
 
     fun playTagMix(tagName: String) {

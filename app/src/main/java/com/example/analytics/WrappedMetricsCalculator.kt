@@ -191,19 +191,40 @@ object WrappedMetricsCalculator {
                 val end = AnalyticsTimeUtils.epochDayFromYmd(period.year, 12, 31)
                 start to end
             }
+            is WrappedPeriod.CalendarMonth -> {
+                val start = AnalyticsTimeUtils.epochDayFromYmd(period.year, period.month.coerceIn(1, 12), 1)
+                val end = AnalyticsTimeUtils.epochDayFromYmd(
+                    period.year,
+                    period.month.coerceIn(1, 12),
+                    AnalyticsTimeUtils.daysInMonth(period.year, period.month.coerceIn(1, 12))
+                )
+                start to end
+            }
+            is WrappedPeriod.CustomRange -> {
+                val s = AnalyticsTimeUtils.parseEpochDay(period.startDayKey) ?: todayEpoch
+                val e = (AnalyticsTimeUtils.parseEpochDay(period.endDayKey) ?: s).coerceAtLeast(s)
+                s to e
+            }
             WrappedPeriod.Last7Days -> (todayEpoch - 6L) to todayEpoch
             WrappedPeriod.Last30Days -> (todayEpoch - 29L) to todayEpoch
+            WrappedPeriod.Last90Days -> (todayEpoch - 89L) to todayEpoch
+            WrappedPeriod.CurrentStreak -> {
+                val epochs = msByDay.keys.mapNotNull(AnalyticsTimeUtils::parseEpochDay).sorted()
+                if (epochs.isNotEmpty()) epochs.first() to epochs.last() else (todayEpoch - 6L) to todayEpoch
+            }
             WrappedPeriod.AllTime -> {
                 val latestYear = msByDay.keys.maxOfOrNull { it.substring(0, 4).toIntOrNull() ?: 0 }
                     ?.takeIf { it in 1970..2100 }
                     ?: AnalyticsTimeUtils.ymdFromEpochDay(todayEpoch).first
                 AnalyticsTimeUtils.epochDayFromYmd(latestYear, 1, 1) to
-                    AnalyticsTimeUtils.epochDayFromYmd(latestYear, 12, 31)
+                    AnalyticsTimeUtils.epochDayFromEpochOrEnd(latestYear)
             }
         }
 
-        val days = ArrayList<CalendarHeatmapDay>((endEpoch - startEpoch + 1L).toInt().coerceIn(1, 370))
-        var cursor = startEpoch
+        val span = (endEpoch - startEpoch + 1L).toInt().coerceIn(1, 3660)
+        val clampedStart = if (endEpoch - startEpoch + 1L > 3660L) endEpoch - 3659L else startEpoch
+        val days = ArrayList<CalendarHeatmapDay>(span)
+        var cursor = clampedStart
         while (cursor <= endEpoch) {
             val key = AnalyticsTimeUtils.dateKeyFromEpochDay(cursor)
             val mins = (msByDay[key] ?: 0L) / 60_000L
@@ -216,6 +237,9 @@ object WrappedMetricsCalculator {
         }
         return days
     }
+
+    private fun AnalyticsTimeUtils.epochDayFromEpochOrEnd(year: Int): Long =
+        epochDayFromYmd(year, 12, 31)
 
     fun computeBiggestListeningDay(
         sessions: List<ListeningSessionEntity>,

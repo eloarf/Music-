@@ -1,5 +1,6 @@
 package com.example.data.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -52,9 +53,30 @@ data class ListeningSessionEntity(
     val totalSeekDistanceMs: Long = 0L,
     val wasInterrupted: Boolean = false,
     val isBackgroundPlayback: Boolean = false,
-    val isReplayed: Boolean = false
+    val isReplayed: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val forwardSeekCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val backwardSeekCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val forwardSeekDistanceMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val backwardSeekDistanceMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val resumeCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val replayCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val maxUninterruptedMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val endPositionMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val shuffleEnabledUsed: Boolean = false,
+    @ColumnInfo(defaultValue = "'OFF'") val repeatModeUsed: String = REPEAT_OFF,
+    @ColumnInfo(defaultValue = "1.0") val playbackSpeedUsed: Float = 1.0f,
+    @ColumnInfo(defaultValue = "0") val screenOffListenedMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val hasScreenOffMeasurement: Boolean = false,
+    @ColumnInfo(defaultValue = "1") val trackingSchemaVersion: Int = TRACKING_VERSION_LEGACY
 ) {
     companion object {
+        const val TRACKING_VERSION_LEGACY = 1
+        const val TRACKING_VERSION_V9 = 2
+
+        const val REPEAT_OFF = "OFF"
+        const val REPEAT_ALL = "ALL"
+        const val REPEAT_ONE = "ONE"
+
         const val STATUS_COMPLETED = "COMPLETED"
         const val STATUS_PARTIAL = "PARTIAL"
         const val STATUS_SKIPPED = "SKIPPED"
@@ -133,10 +155,60 @@ data class ActiveSessionCheckpointEntity(
     val seekCount: Int = 0,
     val totalSeekDistanceMs: Long = 0L,
     val isBackgroundPlayback: Boolean = false,
-    val isReplayed: Boolean = false
+    val isReplayed: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val forwardSeekCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val backwardSeekCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val forwardSeekDistanceMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val backwardSeekDistanceMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val resumeCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val replayCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val maxUninterruptedMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val lastKnownPositionMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val shuffleEnabledUsed: Boolean = false,
+    @ColumnInfo(defaultValue = "'OFF'") val repeatModeUsed: String = ListeningSessionEntity.REPEAT_OFF,
+    @ColumnInfo(defaultValue = "1.0") val playbackSpeedUsed: Float = 1.0f,
+    @ColumnInfo(defaultValue = "0") val screenOffListenedMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val hasScreenOffMeasurement: Boolean = false,
+    @ColumnInfo(defaultValue = "2") val trackingSchemaVersion: Int = ListeningSessionEntity.TRACKING_VERSION_V9
 ) {
     companion object {
         const val SINGLETON_ID = 1
+    }
+}
+
+@Serializable
+@Entity(
+    tableName = "playback_behavior_events",
+    foreignKeys = [
+        ForeignKey(
+            entity = SongEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["songId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [
+        Index(value = ["timestampMs"]),
+        Index(value = ["localDayKey"]),
+        Index(value = ["eventType"]),
+        Index(value = ["songId"])
+    ]
+)
+data class PlaybackBehaviorEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val eventType: String,
+    val songId: Long? = null,
+    @ColumnInfo(defaultValue = "'OTHER'") val sourceType: String = ListeningSessionEntity.SOURCE_OTHER,
+    @ColumnInfo(defaultValue = "''") val detail: String = "",
+    val timestampMs: Long,
+    @ColumnInfo(defaultValue = "''") val localDayKey: String = "",
+    @ColumnInfo(defaultValue = "0") val utcOffsetMinutes: Int = 0
+) {
+    companion object {
+        const val EVENT_ADD_TO_QUEUE = "ADD_TO_QUEUE"
+        const val EVENT_PLAY_NEXT = "PLAY_NEXT"
+        const val EVENT_SHUFFLE_TOGGLE = "SHUFFLE_TOGGLE"
+        const val EVENT_REPEAT_CYCLE = "REPEAT_CYCLE"
     }
 }
 

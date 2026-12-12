@@ -68,6 +68,7 @@ fun AlbumDetailScreen(
     playbackState: PlaybackUiState,
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onShuffleSongs: ((List<Song>, String) -> Unit)? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onOpenLyrics: (Long) -> Unit = {},
@@ -172,7 +173,13 @@ fun AlbumDetailScreen(
                                 Text("Play Album")
                             }
                             OutlinedButton(
-                                onClick = { onPlaySongs(albumSongs.shuffled(), 0, "ALBUM:$albumName") },
+                                onClick = {
+                                    if (onShuffleSongs != null) {
+                                        onShuffleSongs(albumSongs, "ALBUM:$albumName")
+                                    } else {
+                                        onPlaySongs(albumSongs.shuffled(), 0, "ALBUM:$albumName")
+                                    }
+                                },
                                 modifier = Modifier.weight(1f),
                                 shape = tokens.pillShape
                             ) {

@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 @Immutable
@@ -93,13 +96,17 @@ class AudioEffectsManager(
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var lastSettings: UserSettings = UserSettings()
+    private val settingsMutex = Mutex()
+    private val pendingSettingsUpdates = AtomicInteger(0)
 
     init {
         scope.launch {
             settingsRepository.userSettings.collect { settings ->
                 lastSettings = settings
-                syncStateWithSettings(settings)
-                applyNativeEffects(settings)
+                if (pendingSettingsUpdates.get() == 0) {
+                    syncStateWithSettings(settings)
+                    applyNativeEffects(settings)
+                }
             }
         }
     }
@@ -162,9 +169,8 @@ class AudioEffectsManager(
 
     fun setEnabled(enabled: Boolean) {
         _state.update { it.copy(enabled = enabled) }
-        scope.launch {
-            settingsRepository.updateSettings { it.copy(eqEnabled = enabled) }
-        }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate { it.copy(eqEnabled = enabled) }
     }
 
     fun selectPreset(presetName: String) {
@@ -182,14 +188,13 @@ class AudioEffectsManager(
                 bandLevelsMb = levels
             )
         }
-        scope.launch {
-            settingsRepository.updateSettings {
-                it.copy(
-                    eqEnabled = true,
-                    eqPresetName = presetName,
-                    eqBandLevelsMb = levels
-                )
-            }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate {
+            it.copy(
+                eqEnabled = true,
+                eqPresetName = presetName,
+                eqBandLevelsMb = levels
+            )
         }
     }
 
@@ -212,31 +217,28 @@ class AudioEffectsManager(
                 bandLevelsMb = updated
             )
         }
-        scope.launch {
-            settingsRepository.updateSettings {
-                it.copy(
-                    eqEnabled = true,
-                    eqPresetName = AudioEffectsState.PRESET_CUSTOM,
-                    eqBandLevelsMb = updated
-                )
-            }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate {
+            it.copy(
+                eqEnabled = true,
+                eqPresetName = AudioEffectsState.PRESET_CUSTOM,
+                eqBandLevelsMb = updated
+            )
         }
     }
 
     fun setBassBoostStrength(strength: Int) {
         val clamped = strength.coerceIn(0, 1000)
         _state.update { it.copy(bassBoostStrength = clamped) }
-        scope.launch {
-            settingsRepository.updateSettings { it.copy(bassBoostStrength = clamped) }
-        }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate { it.copy(bassBoostStrength = clamped) }
     }
 
     fun setLoudnessGain(gainMb: Int) {
         val clamped = gainMb.coerceIn(0, 1500)
         _state.update { it.copy(loudnessGainMb = clamped) }
-        scope.launch {
-            settingsRepository.updateSettings { it.copy(loudnessGainMb = clamped) }
-        }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate { it.copy(loudnessGainMb = clamped) }
     }
 
     fun resetToFlat() {
@@ -250,14 +252,32 @@ class AudioEffectsManager(
                 loudnessGainMb = 0
             )
         }
+        applyNativeEffectsFromState()
+        persistSettingsUpdate {
+            it.copy(
+                eqPresetName = AudioEffectsState.PRESET_FLAT,
+                eqBandLevelsMb = zeroLevels,
+                bassBoostStrength = 0,
+                loudnessGainMb = 0
+            )
+        }
+    }
+
+    private fun persistSettingsUpdate(transform: (UserSettings) -> UserSettings) {
+        pendingSettingsUpdates.incrementAndGet()
         scope.launch {
-            settingsRepository.updateSettings {
-                it.copy(
-                    eqPresetName = AudioEffectsState.PRESET_FLAT,
-                    eqBandLevelsMb = zeroLevels,
-                    bassBoostStrength = 0,
-                    loudnessGainMb = 0
-                )
+            settingsMutex.withLock {
+                try {
+                    settingsRepository.updateSettings(transform)
+                } finally {
+                    val remaining = pendingSettingsUpdates.decrementAndGet().coerceAtLeast(0)
+                    if (remaining == 0) {
+                        val latest = settingsRepository.getSettingsOnce()
+                        lastSettings = latest
+                        syncStateWithSettings(latest)
+                        applyNativeEffects(latest)
+                    }
+                }
             }
         }
     }
@@ -294,17 +314,43 @@ class AudioEffectsManager(
         }
     }
 
+    private fun applyNativeEffectsFromState() {
+        val current = _state.value
+        applyNativeEffectsValues(
+            enabled = current.enabled,
+            rawBandLevels = current.bandLevelsMb,
+            bassBoostStrength = current.bassBoostStrength,
+            loudnessGainMb = current.loudnessGainMb
+        )
+    }
+
     private fun applyNativeEffects(settings: UserSettings) {
         val current = _state.value
+        val rawLevels = if (settings.eqBandLevelsMb.isNotEmpty()) settings.eqBandLevelsMb else current.bandLevelsMb
+        applyNativeEffectsValues(
+            enabled = settings.eqEnabled,
+            rawBandLevels = rawLevels,
+            bassBoostStrength = settings.bassBoostStrength,
+            loudnessGainMb = settings.loudnessGainMb
+        )
+    }
+
+    private fun applyNativeEffectsValues(
+        enabled: Boolean,
+        rawBandLevels: List<Int>,
+        bassBoostStrength: Int,
+        loudnessGainMb: Int
+    ) {
+        val current = _state.value
         val normalizedLevels = normalizeBandLevels(
-            raw = if (settings.eqBandLevelsMb.isNotEmpty()) settings.eqBandLevelsMb else current.bandLevelsMb,
+            raw = rawBandLevels,
             bandCount = current.bandCount,
             minMb = current.minBandLevelMb,
             maxMb = current.maxBandLevelMb
         )
         runCatching {
             equalizer?.let { eq ->
-                eq.enabled = settings.eqEnabled
+                eq.enabled = enabled
                 for (i in 0 until eq.numberOfBands.toInt()) {
                     val lvl = normalizedLevels.getOrElse(i) { 0 }
                         .coerceIn(current.minBandLevelMb, current.maxBandLevelMb)
@@ -314,18 +360,18 @@ class AudioEffectsManager(
         }
         runCatching {
             bassBoost?.let { bb ->
-                val active = settings.eqEnabled && settings.bassBoostStrength > 0
+                val active = enabled && bassBoostStrength > 0
                 bb.enabled = active
                 if (bb.strengthSupported) {
-                    bb.setStrength(settings.bassBoostStrength.coerceIn(0, 1000).toShort())
+                    bb.setStrength(bassBoostStrength.coerceIn(0, 1000).toShort())
                 }
             }
         }
         runCatching {
             loudnessEnhancer?.let { le ->
-                val active = settings.eqEnabled && settings.loudnessGainMb > 0
+                val active = enabled && loudnessGainMb > 0
                 le.enabled = active
-                le.setTargetGain(settings.loudnessGainMb.coerceIn(0, 1500))
+                le.setTargetGain(loudnessGainMb.coerceIn(0, 1500))
             }
         }
     }

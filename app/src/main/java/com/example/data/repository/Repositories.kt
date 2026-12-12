@@ -471,6 +471,14 @@ class AnalyticsRepository(
     suspend fun getAvailableSessionYearsOnce(): List<Int> =
         listeningDao.getAvailableSessionYearsOnce().filter { it in 1970..2100 }
 
+    fun observeAvailableSessionYearMonths(): Flow<List<String>> =
+        listeningDao.observeAvailableSessionYearMonths()
+            .map { yms -> yms.filter { it.length == 7 && it[4] == '-' } }
+
+    suspend fun getAvailableSessionYearMonthsOnce(): List<String> =
+        listeningDao.getAvailableSessionYearMonthsOnce()
+            .filter { it.length == 7 && it[4] == '-' }
+
     fun observeStats(daysWindow: Int? = null): Flow<ListeningStatsSummary> {
         val windowCutoff = daysWindow?.let { FormatUtils.startOfDaysAgoMillis(it - 1) }
         val sessionsFlow = if (windowCutoff != null) {
@@ -801,6 +809,28 @@ class AnalyticsRepository(
         )
     }
 
+    suspend fun recordBehaviorEvent(
+        eventType: String,
+        songId: Long? = null,
+        sourceType: String = ListeningSessionEntity.SOURCE_OTHER,
+        detail: String = "",
+        timestampMs: Long = System.currentTimeMillis(),
+        utcOffsetMinutes: Int = com.example.analytics.AnalyticsTimeUtils.utcOffsetMinutesFor(timestampMs)
+    ) {
+        val dayKey = com.example.analytics.AnalyticsTimeUtils.formatLocalDayKey(timestampMs, utcOffsetMinutes)
+        listeningDao.insertBehaviorEvent(
+            com.example.data.database.entity.PlaybackBehaviorEventEntity(
+                eventType = eventType,
+                songId = songId,
+                sourceType = sourceType,
+                detail = detail,
+                timestampMs = timestampMs,
+                localDayKey = dayKey,
+                utcOffsetMinutes = utcOffsetMinutes
+            )
+        )
+    }
+
     suspend fun recordSession(session: ListeningSessionEntity) {
         val normalized = normalizeSessionForStorage(session)
         if (normalized.checkpointId != null) {
@@ -896,7 +926,21 @@ class AnalyticsRepository(
             totalSeekDistanceMs = checkpoint.totalSeekDistanceMs,
             wasInterrupted = true,
             isBackgroundPlayback = checkpoint.isBackgroundPlayback,
-            isReplayed = checkpoint.isReplayed
+            isReplayed = checkpoint.isReplayed,
+            forwardSeekCount = checkpoint.forwardSeekCount,
+            backwardSeekCount = checkpoint.backwardSeekCount,
+            forwardSeekDistanceMs = checkpoint.forwardSeekDistanceMs,
+            backwardSeekDistanceMs = checkpoint.backwardSeekDistanceMs,
+            resumeCount = checkpoint.resumeCount,
+            replayCount = checkpoint.replayCount,
+            maxUninterruptedMs = checkpoint.maxUninterruptedMs,
+            endPositionMs = checkpoint.lastKnownPositionMs,
+            shuffleEnabledUsed = checkpoint.shuffleEnabledUsed,
+            repeatModeUsed = checkpoint.repeatModeUsed,
+            playbackSpeedUsed = checkpoint.playbackSpeedUsed,
+            screenOffListenedMs = checkpoint.screenOffListenedMs,
+            hasScreenOffMeasurement = checkpoint.hasScreenOffMeasurement,
+            trackingSchemaVersion = checkpoint.trackingSchemaVersion
         )
         val inserted = listeningDao.commitSessionAndClearCheckpoint(checkpoint.checkpointId, recoveredSession)
         if (inserted) {

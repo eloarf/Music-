@@ -1113,12 +1113,13 @@ object DeepListeningIntelligenceEngine {
                         dormantGapDays = gapDays,
                         revivedAtMs = curr.sessionStart
                     )
-                    if (trackBestRevival == null || candidate.dormantGapDays > trackBestRevival!!.dormantGapDays) {
+                    val existingBest = trackBestRevival
+                    if (existingBest == null || candidate.dormantGapDays > existingBest.dormantGapDays) {
                         trackBestRevival = candidate
                     }
                 }
             }
-            if (trackBestRevival != null) revivals += trackBestRevival!!
+            trackBestRevival?.let { revivals += it }
         }
         val sortedRevivals = revivals.sortedByDescending { it.dormantGapDays }.take(8)
 

@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.example.data.database.entity.ActiveSessionCheckpointEntity
 import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.ListeningSessionEntity
+import com.example.data.database.entity.PlaybackBehaviorEventEntity
 import kotlinx.coroutines.flow.Flow
 
 data class SongListeningAggregate(
@@ -22,6 +23,11 @@ data class SongListeningAggregate(
 data class SongFirstPlayTuple(
     val songId: Long,
     val firstPlayedMs: Long
+)
+
+data class SongLastPlayTuple(
+    val songId: Long,
+    val lastPlayedMs: Long
 )
 
 data class PlaylistListeningAggregate(
@@ -72,6 +78,20 @@ interface ListeningDao {
     @Query(
         """
         SELECT * FROM listening_sessions
+        WHERE (LENGTH(localDayKey) = 10 AND localDayKey >= :startDayKey AND localDayKey <= :endDayKey)
+           OR (LENGTH(localDayKey) = 0 AND sessionStart >= :startMillis AND sessionStart < :endMillis)
+        """
+    )
+    suspend fun getSessionsForDayKeyRange(
+        startDayKey: String,
+        endDayKey: String,
+        startMillis: Long,
+        endMillis: Long
+    ): List<ListeningSessionEntity>
+
+    @Query(
+        """
+        SELECT * FROM listening_sessions
         WHERE (LENGTH(localDayKey) = 10 AND localDayKey = :dateKey)
            OR (LENGTH(localDayKey) = 0 AND sessionStart >= :startMillis AND sessionStart < :endMillis)
         """
@@ -104,6 +124,26 @@ interface ListeningDao {
 
     @Query(
         """
+        SELECT DISTINCT SUBSTR(localDayKey, 1, 7) AS ym
+        FROM listening_sessions
+        WHERE LENGTH(localDayKey) = 10
+        ORDER BY ym DESC
+        """
+    )
+    fun observeAvailableSessionYearMonths(): Flow<List<String>>
+
+    @Query(
+        """
+        SELECT DISTINCT SUBSTR(localDayKey, 1, 7) AS ym
+        FROM listening_sessions
+        WHERE LENGTH(localDayKey) = 10
+        ORDER BY ym DESC
+        """
+    )
+    suspend fun getAvailableSessionYearMonthsOnce(): List<String>
+
+    @Query(
+        """
         SELECT songId,
                COUNT(*) AS totalSessions,
                SUM(CASE WHEN completionStatus != 'SKIPPED' THEN 1 ELSE 0 END) AS qualifiedPlayCount,
@@ -126,6 +166,17 @@ interface ListeningDao {
         """
     )
     suspend fun getFirstPlayPerSongOnce(): List<SongFirstPlayTuple>
+
+    @Query(
+        """
+        SELECT songId,
+               MAX(sessionStart) AS lastPlayedMs
+        FROM listening_sessions
+        WHERE songId IS NOT NULL AND sessionStart < :beforeMs
+        GROUP BY songId
+        """
+    )
+    suspend fun getLastPlayBeforePerSong(beforeMs: Long): List<SongLastPlayTuple>
 
     @Query(
         """
@@ -217,4 +268,16 @@ interface ListeningDao {
 
     @Query("DELETE FROM daily_listening_summaries")
     suspend fun clearAllDailySummaries()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBehaviorEvent(event: PlaybackBehaviorEventEntity): Long
+
+    @Query("SELECT * FROM playback_behavior_events WHERE timestampMs >= :startMillis AND timestampMs < :endMillis ORDER BY timestampMs ASC")
+    suspend fun getBehaviorEventsInRange(startMillis: Long, endMillis: Long): List<PlaybackBehaviorEventEntity>
+
+    @Query("SELECT * FROM playback_behavior_events ORDER BY timestampMs ASC")
+    suspend fun getAllBehaviorEventsOnce(): List<PlaybackBehaviorEventEntity>
+
+    @Query("DELETE FROM playback_behavior_events")
+    suspend fun clearAllBehaviorEvents()
 }

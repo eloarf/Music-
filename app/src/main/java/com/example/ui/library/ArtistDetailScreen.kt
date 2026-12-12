@@ -83,6 +83,7 @@ fun ArtistDetailScreen(
     journalEntries: List<JournalEntryEntity> = emptyList(),
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onShuffleSongs: ((List<Song>, String) -> Unit)? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onOpenAlbum: (String, String) -> Unit,
@@ -275,7 +276,13 @@ fun ArtistDetailScreen(
                                 Text("Play All")
                             }
                             OutlinedButton(
-                                onClick = { onPlaySongs(artistSongs.shuffled(), 0, "ARTIST:$artistName") },
+                                onClick = {
+                                    if (onShuffleSongs != null) {
+                                        onShuffleSongs(artistSongs, "ARTIST:$artistName")
+                                    } else {
+                                        onPlaySongs(artistSongs.shuffled(), 0, "ARTIST:$artistName")
+                                    }
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("artist_shuffle_btn"),

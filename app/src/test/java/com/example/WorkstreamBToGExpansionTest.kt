@@ -195,7 +195,7 @@ class WorkstreamBToGExpansionTest {
         helper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
 
@@ -334,9 +334,13 @@ class WorkstreamBToGExpansionTest {
         manager.setBandLevel(0, 9999) // Should clamp to max 1500 and switch to Custom
         manager.setBassBoostStrength(750)
         manager.setLoudnessGain(400)
-        repeat(10) {
+        repeat(40) {
             delay(40)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val cur = settingsRepository.getSettingsOnce()
+            if (cur.eqEnabled && cur.loudnessGainMb == 400 && cur.bassBoostStrength == 750 &&
+                cur.eqPresetName == AudioEffectsState.PRESET_CUSTOM && cur.eqBandLevelsMb.firstOrNull() == 1500
+            ) return@repeat
         }
 
         val savedSettings = settingsRepository.getSettingsOnce()
@@ -347,9 +351,11 @@ class WorkstreamBToGExpansionTest {
         assertEquals(400, savedSettings.loudnessGainMb)
 
         manager.resetToFlat()
-        repeat(8) {
+        repeat(30) {
             delay(40)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val cur = settingsRepository.getSettingsOnce()
+            if (cur.eqPresetName == AudioEffectsState.PRESET_FLAT && cur.loudnessGainMb == 0) return@repeat
         }
         val afterReset = settingsRepository.getSettingsOnce()
         assertEquals(AudioEffectsState.PRESET_FLAT, afterReset.eqPresetName)

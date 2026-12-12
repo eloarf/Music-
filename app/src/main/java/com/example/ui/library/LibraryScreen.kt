@@ -381,65 +381,6 @@ fun LibraryScreen(
                 }
             }
 
-            OutlinedTextField(
-                value = searchQueryText,
-                onValueChange = viewModel::setSearchQuery,
-                placeholder = { Text("Search songs, artists, albums, genres, #tags") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQueryText.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = tokens.cardShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("library_search_input")
-            )
-
-            // Genre Filter Chips (independent from personal #hashtags)
-            if (state.allGenres.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Genres:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
-                    state.allGenres.forEach { genre ->
-                        FilterChip(
-                            selected = state.selectedGenreFilter == genre.name,
-                            onClick = { viewModel.setGenreFilter(genre.name) },
-                            label = { Text(genre.name) }
-                        )
-                    }
-                }
-            }
-
-            // Personal Hashtag Filter Chips
-            if (state.allTags.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Tags:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
-                    state.allTags.forEach { tag ->
-                        FilterChip(
-                            selected = state.selectedTagFilter == tag.name,
-                            onClick = { viewModel.setTagFilter(tag.name) },
-                            label = { Text("#${tag.name}") }
-                        )
-                    }
-                }
-            }
-
             ScrollableTabRow(
                 selectedTabIndex = state.selectedTab.ordinal,
                 containerColor = tokens.background,
@@ -467,6 +408,70 @@ fun LibraryScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
         ) {
+            item(key = "library_search_bar", contentType = "search_bar") {
+                OutlinedTextField(
+                    value = searchQueryText,
+                    onValueChange = viewModel::setSearchQuery,
+                    placeholder = { Text("Search songs, artists, albums, genres, #tags") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQueryText.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = tokens.cardShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("library_search_input")
+                )
+            }
+
+            // Genre Filter Chips (independent from personal #hashtags)
+            if (state.allGenres.isNotEmpty()) {
+                item(key = "library_genre_filters", contentType = "filter_row") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Genres:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                        state.allGenres.forEach { genre ->
+                            FilterChip(
+                                selected = state.selectedGenreFilter == genre.name,
+                                onClick = { viewModel.setGenreFilter(genre.name) },
+                                label = { Text(genre.name) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Personal Hashtag Filter Chips
+            if (state.allTags.isNotEmpty()) {
+                item(key = "library_tag_filters", contentType = "filter_row") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Tags:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                        state.allTags.forEach { tag ->
+                            FilterChip(
+                                selected = state.selectedTagFilter == tag.name,
+                                onClick = { viewModel.setTagFilter(tag.name) },
+                                label = { Text("#${tag.name}") }
+                            )
+                        }
+                    }
+                }
+            }
             state.statusBanner?.let { banner ->
                 item {
                     ThemedCard(containerColor = tokens.surfaceVariant) {

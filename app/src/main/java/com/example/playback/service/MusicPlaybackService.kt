@@ -200,6 +200,13 @@ class MusicPlaybackService : MediaSessionService() {
                         player.shuffleModeEnabled = nextShuffle
                         refreshCustomLayout(player)
                         appContainer?.let { container ->
+                            container.sessionTracker.updatePlaybackMode(shuffleEnabled = nextShuffle)
+                            container.sessionTracker.recordBehaviorEvent(
+                                eventType = com.example.data.database.entity.PlaybackBehaviorEventEntity.EVENT_SHUFFLE_TOGGLE,
+                                songId = player.currentMediaItem?.mediaId?.toLongOrNull(),
+                                sourceType = ListeningSessionEntity.SOURCE_OTHER,
+                                detail = if (nextShuffle) "ON" else "OFF"
+                            )
                             serviceScope.launch {
                                 container.settingsRepository.updateSettings {
                                     it.copy(shuffleEnabled = nextShuffle)
@@ -223,6 +230,18 @@ class MusicPlaybackService : MediaSessionService() {
                         player.repeatMode = nextPlayerRepeat
                         refreshCustomLayout(player)
                         appContainer?.let { container ->
+                            val repeatStr = when (nextPref) {
+                                RepeatModePref.OFF -> ListeningSessionEntity.REPEAT_OFF
+                                RepeatModePref.ALL -> ListeningSessionEntity.REPEAT_ALL
+                                RepeatModePref.ONE -> ListeningSessionEntity.REPEAT_ONE
+                            }
+                            container.sessionTracker.updatePlaybackMode(repeatMode = repeatStr)
+                            container.sessionTracker.recordBehaviorEvent(
+                                eventType = com.example.data.database.entity.PlaybackBehaviorEventEntity.EVENT_REPEAT_CYCLE,
+                                songId = player.currentMediaItem?.mediaId?.toLongOrNull(),
+                                sourceType = ListeningSessionEntity.SOURCE_OTHER,
+                                detail = repeatStr
+                            )
                             serviceScope.launch {
                                 container.settingsRepository.updateSettings {
                                     it.copy(repeatMode = nextPref)
@@ -384,17 +403,38 @@ class MusicPlaybackService : MediaSessionService() {
             }
             ACTION_WIDGET_NEXT -> {
                 if (player.mediaItemCount > 0) {
-                    if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-                    else player.seekToDefaultPosition(0)
+                    if (player.hasNextMediaItem()) {
+                        player.seekToNextMediaItem()
+                    } else {
+                        val firstWin = player.currentTimeline.takeIf { !it.isEmpty }
+                            ?.getFirstWindowIndex(player.shuffleModeEnabled)
+                            ?.takeIf { it != C.INDEX_UNSET } ?: 0
+                        player.seekToDefaultPosition(firstWin)
+                    }
+                    if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                        player.play()
+                    }
                     pushWidgetUpdate(player)
                 }
             }
             ACTION_WIDGET_PREV -> {
                 if (player.mediaItemCount > 0) {
-                    if (player.currentPosition > 4000L || !player.hasPreviousMediaItem()) {
+                    if (player.currentPosition > 4000L) {
                         player.seekTo(0L)
-                    } else {
+                    } else if (player.hasPreviousMediaItem()) {
                         player.seekToPreviousMediaItem()
+                    } else if (player.repeatMode == Player.REPEAT_MODE_ALL) {
+                        val lastWin = player.currentTimeline.takeIf { !it.isEmpty }
+                            ?.getLastWindowIndex(player.shuffleModeEnabled)
+                            ?.takeIf { it != C.INDEX_UNSET } ?: (player.mediaItemCount - 1)
+                        player.seekToDefaultPosition(lastWin)
+                    } else {
+                        player.seekTo(0L)
+                    }
+                    if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                        player.play()
                     }
                     pushWidgetUpdate(player)
                 }
@@ -594,6 +634,33 @@ private class SessionTrackingPlayer(
     private val sessionTracker: ListeningSessionTracker
 ) : ForwardingPlayer(delegate) {
 
+    override fun seekTo(positionMs: Long) {
+        sessionTracker.onServiceScrubberSeek(
+            fromPositionMs = currentPosition,
+            targetPositionMs = positionMs,
+            isPlayingNow = isPlaying
+        )
+        super.seekTo(positionMs)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (mediaItemIndex == currentMediaItemIndex) {
+            sessionTracker.onServiceScrubberSeek(
+                fromPositionMs = currentPosition,
+                targetPositionMs = positionMs,
+                isPlayingNow = isPlaying
+            )
+        } else {
+            val reason = if (mediaItemIndex < currentMediaItemIndex) {
+                ListeningSessionEntity.REASON_SKIPPED_PREVIOUS
+            } else {
+                ListeningSessionEntity.REASON_SKIPPED_NEXT
+            }
+            sessionTracker.markPendingTransitionReason(reason)
+        }
+        super.seekTo(mediaItemIndex, positionMs)
+    }
+
     override fun seekToNext() {
         sessionTracker.markPendingTransitionReason(ListeningSessionEntity.REASON_SKIPPED_NEXT)
         super.seekToNext()
@@ -610,7 +677,8 @@ private class SessionTrackingPlayer(
         } else if (currentPosition > 4000L) {
             sessionTracker.onExplicitTrackRestart(
                 isPlayingNow = isPlaying,
-                currentPositionMs = currentPosition
+                currentPositionMs = currentPosition,
+                fromUiController = false
             )
         }
         super.seekToPrevious()
@@ -622,7 +690,8 @@ private class SessionTrackingPlayer(
         } else if (currentPosition > 4000L) {
             sessionTracker.onExplicitTrackRestart(
                 isPlayingNow = isPlaying,
-                currentPositionMs = currentPosition
+                currentPositionMs = currentPosition,
+                fromUiController = false
             )
         }
         super.seekToPreviousMediaItem()

@@ -1,7 +1,7 @@
 package com.example.ui.player
 
-import android.net.Uri
 import androidx.compose.animation.animateColorAsState
+import androidx.core.net.toUri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -47,9 +47,9 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Save
@@ -249,9 +249,9 @@ fun NowPlayingScreen(
             )
         )
     }
-    val backdropRequest = remember(artworkPath, isArtworkBackdropActive, context) {
-        if (isArtworkBackdropActive && artworkPath != null) {
-            val data: Any = if (artworkPath.startsWith("content://")) Uri.parse(artworkPath) else File(artworkPath)
+    val backdropRequest = remember(artworkPath, artworkBackgroundEnabled, context) {
+        if (artworkBackgroundEnabled && artworkPath != null) {
+            val data: Any = if (artworkPath.startsWith("content://")) artworkPath.toUri() else File(artworkPath)
             ImageRequest.Builder(context)
                 .data(data)
                 .size(360)
@@ -383,7 +383,7 @@ fun NowPlayingScreen(
                             modifier = Modifier.testTag("now_playing_queue_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.QueueMusic,
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "Open playback queue",
                                 tint = tokens.onBackground
                             )
@@ -498,7 +498,7 @@ fun NowPlayingScreen(
                     onClick = { showPlaylistDialog = true },
                     modifier = Modifier.testTag("now_playing_playlist_btn")
                 ) {
-                    Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to playlist", tint = tokens.onBackground)
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Add to playlist", tint = tokens.onBackground)
                 }
             }
 
@@ -799,9 +799,26 @@ fun NowPlayingScreen(
     if (showQueueSheet) {
         val queueListState = rememberLazyListState()
         val reorderState = rememberReorderableLazyListState(listState = queueListState, headerItemCount = 0)
-        val remainingDurationMs = remember(playbackState.queue, playbackState.currentIndex) {
-            val start = playbackState.currentIndex.coerceAtLeast(0)
-            playbackState.queue.drop(start).sumOf { it.durationMs }
+        val displayedQueueEntries = remember(
+            playbackState.queue,
+            playbackState.shuffleEnabled,
+            playbackState.orderedQueueIndices
+        ) {
+            val indices = if (playbackState.shuffleEnabled &&
+                playbackState.orderedQueueIndices.size == playbackState.queue.size
+            ) {
+                playbackState.orderedQueueIndices
+            } else {
+                playbackState.queue.indices.toList()
+            }
+            indices.mapNotNull { origIdx ->
+                playbackState.queue.getOrNull(origIdx)?.let { origIdx to it }
+            }
+        }
+        val remainingDurationMs = remember(displayedQueueEntries, playbackState.currentIndex) {
+            val pos = displayedQueueEntries.indexOfFirst { it.first == playbackState.currentIndex }
+                .coerceAtLeast(0)
+            displayedQueueEntries.drop(pos).sumOf { it.second.durationMs }
         }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
@@ -818,7 +835,11 @@ fun NowPlayingScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Playback Queue (${playbackState.queue.size})",
+                            text = if (playbackState.shuffleEnabled) {
+                                "Playback Queue · Shuffled (${playbackState.queue.size})"
+                            } else {
+                                "Playback Queue (${playbackState.queue.size})"
+                            },
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
@@ -857,7 +878,9 @@ fun NowPlayingScreen(
                                 Text("Add")
                             }
                         }
-                        if (playbackState.currentIndex < playbackState.queue.lastIndex) {
+                        val curDisplayPos = displayedQueueEntries.indexOfFirst { it.first == playbackState.currentIndex }
+                        val hasUpcoming = curDisplayPos in 0 until displayedQueueEntries.lastIndex
+                        if (hasUpcoming) {
                             TextButton(
                                 onClick = onClearUpcomingQueue,
                                 modifier = Modifier.testTag("queue_clear_upcoming_btn")
@@ -968,32 +991,49 @@ fun NowPlayingScreen(
                     modifier = Modifier.height(340.dp)
                 ) {
                     itemsIndexed(
-                        items = playbackState.queue,
-                        key = { index, qSong -> "${index}_${qSong.id}" },
+                        items = displayedQueueEntries,
+                        key = { _, (origIdx, qSong) -> "${origIdx}_${qSong.id}" },
                         contentType = { _, _ -> "queue_song" }
-                    ) { index, qSong ->
-                        val active = index == playbackState.currentIndex
-                        val itemKey = "${index}_${qSong.id}"
+                    ) { displayPos, (origIdx, qSong) ->
+                        val active = origIdx == playbackState.currentIndex
+                        val itemKey = "${origIdx}_${qSong.id}"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(Modifier.reorderableItemModifier(reorderState, itemKey))
+                                .then(
+                                    if (!playbackState.shuffleEnabled) {
+                                        Modifier.reorderableItemModifier(reorderState, itemKey)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .background(if (active) tokens.primary.copy(alpha = 0.14f) else tokens.surface)
-                                .clickable { onJumpToQueueIndex(index) }
+                                .clickable { onJumpToQueueIndex(origIdx) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            DragReorderHandle(
-                                state = reorderState,
-                                itemKey = itemKey,
-                                index = index,
-                                itemCount = playbackState.queue.size,
-                                onMove = onMoveQueueItem,
-                                contentDescription = "Drag to reorder ${qSong.title}",
-                                testTag = "queue_drag_handle_$index"
-                            )
+                            if (!playbackState.shuffleEnabled) {
+                                DragReorderHandle(
+                                    state = reorderState,
+                                    itemKey = itemKey,
+                                    index = origIdx,
+                                    itemCount = playbackState.queue.size,
+                                    onMove = onMoveQueueItem,
+                                    contentDescription = "Drag to reorder ${qSong.title}",
+                                    testTag = "queue_drag_handle_$origIdx"
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = null,
+                                    tint = if (active) tokens.primary else tokens.mutedText,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp)
+                                        .size(16.dp)
+                                )
+                            }
                             Text(
-                                text = "${index + 1}",
+                                text = "${displayPos + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) tokens.primary else tokens.mutedText,
                                 modifier = Modifier.width(24.dp)
@@ -1015,8 +1055,8 @@ fun NowPlayingScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { onRemoveFromQueue(index) },
-                                modifier = Modifier.testTag("queue_remove_$index")
+                                onClick = { onRemoveFromQueue(origIdx) },
+                                modifier = Modifier.testTag("queue_remove_$origIdx")
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Remove from queue")
                             }

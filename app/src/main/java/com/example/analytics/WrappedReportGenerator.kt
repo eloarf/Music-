@@ -12,6 +12,7 @@ import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.model.TopEntityStat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.TimeZone
 
 @Immutable
@@ -29,6 +30,34 @@ sealed interface WrappedPeriod {
     data object Last30Days : WrappedPeriod {
         override val label: String = "30 Days"
         override val subtitle: String = "Your monthly pulse"
+    }
+
+    @Immutable
+    data object Last90Days : WrappedPeriod {
+        override val label: String = "90 Days"
+        override val subtitle: String = "Your seasonal rotation"
+    }
+
+    @Immutable
+    data class CalendarMonth(val year: Int, val month: Int) : WrappedPeriod {
+        private val shortMonth: String
+            get() = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+                .getOrElse(month.coerceIn(1, 12) - 1) { "Jan" }
+
+        override val label: String = "$shortMonth $year"
+        override val subtitle: String = "Monthly deep dive · $label"
+    }
+
+    @Immutable
+    data class CustomRange(val startDayKey: String, val endDayKey: String) : WrappedPeriod {
+        override val label: String = "${startDayKey.takeLast(5)}–${endDayKey.takeLast(5)}"
+        override val subtitle: String = "$startDayKey to $endDayKey"
+    }
+
+    @Immutable
+    data object CurrentStreak : WrappedPeriod {
+        override val label: String = "Current Streak"
+        override val subtitle: String = "Active listening run"
     }
 
     @Immutable
@@ -73,7 +102,8 @@ data class WrappedReport(
     val libraryVintage: LibraryVintageStat = LibraryVintageStat(),
     val discoveryRate: DiscoveryRateStat = DiscoveryRateStat(),
     val skipAnalytics: SkipAnalyticsStat = SkipAnalyticsStat(),
-    val journalInsights: JournalInsightStat? = null
+    val journalInsights: JournalInsightStat? = null,
+    val extended: WrappedExtendedReport = WrappedExtendedReport()
 )
 
 class WrappedReportGenerator(
@@ -89,6 +119,8 @@ class WrappedReportGenerator(
         nowMs: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault()
     ): WrappedReport = withContext(Dispatchers.IO) {
+        val todayKey = AnalyticsTimeUtils.formatLocalDayKey(nowMs, AnalyticsTimeUtils.utcOffsetMinutesFor(nowMs, timeZone))
+
         val (periodStartMs, periodEndExclusiveMs, sessions) = when (period) {
             WrappedPeriod.Last7Days -> {
                 val startMillis = AnalyticsTimeUtils.startOfDaysAgoMillis(6, nowMs, timeZone)
@@ -99,6 +131,60 @@ class WrappedReportGenerator(
                 val startMillis = AnalyticsTimeUtils.startOfDaysAgoMillis(29, nowMs, timeZone)
                 val endMillis = nowMs + 1L
                 Triple(startMillis, endMillis, listeningDao.getSessionsInRange(startMillis, endMillis))
+            }
+            WrappedPeriod.Last90Days -> {
+                val startMillis = AnalyticsTimeUtils.startOfDaysAgoMillis(89, nowMs, timeZone)
+                val endMillis = nowMs + 1L
+                Triple(startMillis, endMillis, listeningDao.getSessionsInRange(startMillis, endMillis))
+            }
+            is WrappedPeriod.CalendarMonth -> {
+                val clampedMonth = period.month.coerceIn(1, 12)
+                val (startMillis, endMillis) = AnalyticsTimeUtils.localMonthBoundsMillis(period.year, clampedMonth, timeZone)
+                val startKey = String.format(Locale.US, "%04d-%02d-01", period.year, clampedMonth)
+                val endKey = String.format(
+                    Locale.US,
+                    "%04d-%02d-%02d",
+                    period.year,
+                    clampedMonth,
+                    AnalyticsTimeUtils.daysInMonth(period.year, clampedMonth)
+                )
+                Triple(
+                    startMillis,
+                    endMillis,
+                    listeningDao.getSessionsForDayKeyRange(startKey, endKey, startMillis, endMillis)
+                )
+            }
+            is WrappedPeriod.CustomRange -> {
+                val sKey = minOf(period.startDayKey, period.endDayKey)
+                val eKey = maxOf(period.startDayKey, period.endDayKey)
+                val (startMillis, endMillis) = AnalyticsTimeUtils.dayKeyBoundsMillis(sKey, eKey, timeZone)
+                Triple(
+                    startMillis,
+                    endMillis,
+                    listeningDao.getSessionsForDayKeyRange(sKey, eKey, startMillis, endMillis)
+                )
+            }
+            WrappedPeriod.CurrentStreak -> {
+                val boundedStart = AnalyticsTimeUtils.startOfDaysAgoMillis(365, nowMs, timeZone)
+                val boundedEnd = nowMs + 1L
+                val candidate = listeningDao.getSessionsInRange(boundedStart, boundedEnd)
+                val activeDays = candidate.mapTo(HashSet()) { AnalyticsTimeUtils.resolvedLocalDayKey(it, timeZone) }
+                val streakLen = AnalyticsTimeUtils.computeCurrentStreakDays(activeDays, todayKey)
+                if (streakLen <= 0) {
+                    Triple(nowMs, boundedEnd, emptyList())
+                } else {
+                    val todayEpoch = AnalyticsTimeUtils.parseEpochDay(todayKey) ?: 0L
+                    val anchorEnd = if (todayKey in activeDays) todayEpoch else todayEpoch - 1L
+                    val streakStartEpoch = anchorEnd - (streakLen - 1).toLong()
+                    val sKey = AnalyticsTimeUtils.dateKeyFromEpochDay(streakStartEpoch)
+                    val eKey = AnalyticsTimeUtils.dateKeyFromEpochDay(anchorEnd)
+                    val (sMs, eMs) = AnalyticsTimeUtils.dayKeyBoundsMillis(sKey, eKey, timeZone)
+                    val filtered = candidate.filter {
+                        val dk = AnalyticsTimeUtils.resolvedLocalDayKey(it, timeZone)
+                        dk >= sKey && dk <= eKey
+                    }
+                    Triple(sMs, minOf(eMs, boundedEnd), filtered)
+                }
             }
             is WrappedPeriod.Year -> {
                 val (startMillis, endMillis) = AnalyticsTimeUtils.localYearBoundsMillis(period.year, timeZone)
@@ -143,6 +229,18 @@ class WrappedReportGenerator(
         val songTagsBySong = tagDao.getAllSongTagsOnce().groupBy { it.songId }
         val genreColorMap = genreDao.getAllGenresOnce().associate { it.normalizedName to it.colorHex }
         val firstPlayBySong = listeningDao.getFirstPlayPerSongOnce().associate { it.songId to it.firstPlayedMs }
+        val lastPlayBeforeBySong = if (periodStartMs > 0L) {
+            listeningDao.getLastPlayBeforePerSong(periodStartMs).associate { it.songId to it.lastPlayedMs }
+        } else {
+            emptyMap()
+        }
+        val behaviorEvents = if (period is WrappedPeriod.AllTime) {
+            listeningDao.getAllBehaviorEventsOnce()
+        } else {
+            listeningDao.getBehaviorEventsInRange(periodStartMs, periodEndExclusiveMs)
+        }
+        val priorComparisonSessions = fetchPriorComparisonSessions(period, periodStartMs, periodEndExclusiveMs, timeZone)
+
         val allJournalEntries = journalDao?.getAllEntriesOnce().orEmpty()
         val periodJournalEntries = if (period is WrappedPeriod.AllTime) {
             allJournalEntries
@@ -151,10 +249,7 @@ class WrappedReportGenerator(
         }
 
         val totalMs = sessions.sumOf { it.actualListenedMs }
-        val qualifiedPlays = sessions.count {
-            it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED ||
-                it.completionStatus == ListeningSessionEntity.STATUS_PARTIAL
-        }
+        val qualifiedPlays = sessions.count { AnalyticsTimeUtils.resolvedIsQualifiedPlay(it) }
         val completedCount = sessions.count { it.completionStatus == ListeningSessionEntity.STATUS_COMPLETED }
         val completionPct = ((completedCount.toFloat() / sessions.size) * 100f).toInt().coerceIn(0, 100)
 
@@ -275,7 +370,6 @@ class WrappedReportGenerator(
         val nonUnclassifiedGenres = genreBreakdown.filter { !it.isUnclassified }
         val topGenre = nonUnclassifiedGenres.firstOrNull()?.name
 
-        // Phase 3 metrics A-K
         val listeningClock = WrappedMetricsCalculator.computeListeningClock(sessions, timeZone)
         val calendarHeatmap = WrappedMetricsCalculator.computeCalendarHeatmap(sessions, period, nowMs, timeZone)
         val biggestDay = WrappedMetricsCalculator.computeBiggestListeningDay(sessions, songsRelById, timeZone)
@@ -305,10 +399,9 @@ class WrappedReportGenerator(
         val nightSharePct = WrappedMetricsCalculator.safePercent(nightMs.toDouble(), totalMs.toDouble())
         val taggedSharePct = WrappedMetricsCalculator.safePercent(taggedSessionsMs.toDouble(), totalMs.toDouble())
         val refYear = (period as? WrappedPeriod.Year)?.year
+            ?: (period as? WrappedPeriod.CalendarMonth)?.year
             ?: AnalyticsTimeUtils.ymdFromEpochDay(
-                AnalyticsTimeUtils.parseEpochDay(
-                    AnalyticsTimeUtils.formatLocalDayKey(nowMs, AnalyticsTimeUtils.utcOffsetMinutesFor(nowMs, timeZone))
-                ) ?: 0L
+                AnalyticsTimeUtils.parseEpochDay(todayKey) ?: 0L
             ).first
         val retroTracksMs = sessions.sumOf { s ->
             val yr = s.songId?.let { songsRelById[it]?.song?.year } ?: 0
@@ -343,6 +436,28 @@ class WrappedReportGenerator(
             archetypeResult.tagline
         }
 
+        val extended = WrappedExtendedCalculator.compute(
+            period = period,
+            sessions = sessions,
+            priorComparisonSessions = priorComparisonSessions,
+            behaviorEvents = behaviorEvents,
+            allSongsWithRel = songsWithRel,
+            songsById = songsRelById,
+            genreColorMap = genreColorMap,
+            aliasMap = aliasMap,
+            protections = protections,
+            firstPlayBySongId = firstPlayBySong,
+            lastPlayBeforeBySongId = lastPlayBeforeBySong,
+            clock = listeningClock,
+            biggestDay = biggestDay,
+            obsession = obsession,
+            longestStreakDays = longestStreak,
+            periodStartMs = periodStartMs,
+            periodEndExclusiveMs = periodEndExclusiveMs,
+            nowMs = nowMs,
+            timeZone = timeZone
+        )
+
         WrappedReport(
             period = period,
             hasData = true,
@@ -371,8 +486,52 @@ class WrappedReportGenerator(
             libraryVintage = libraryVintage,
             discoveryRate = discoveryRate,
             skipAnalytics = skipAnalytics,
-            journalInsights = journalInsights
+            journalInsights = journalInsights,
+            extended = extended
         )
+    }
+
+    private suspend fun fetchPriorComparisonSessions(
+        period: WrappedPeriod,
+        periodStartMs: Long,
+        periodEndExclusiveMs: Long,
+        timeZone: TimeZone
+    ): List<ListeningSessionEntity> {
+        return when (period) {
+            is WrappedPeriod.Year -> {
+                val prevYear = period.year - 1
+                val (prevStart, prevEnd) = AnalyticsTimeUtils.localYearBoundsMillis(prevYear, timeZone)
+                listeningDao.getSessionsForYear(
+                    yearStartKey = "$prevYear-01-01",
+                    nextYearStartKey = "${period.year}-01-01",
+                    startMillis = prevStart,
+                    endMillis = prevEnd
+                )
+            }
+            is WrappedPeriod.CalendarMonth -> {
+                val prevMonth = if (period.month == 1) 12 else period.month - 1
+                val prevYear = if (period.month == 1) period.year - 1 else period.year
+                val (prevStart, prevEnd) = AnalyticsTimeUtils.localMonthBoundsMillis(prevYear, prevMonth, timeZone)
+                val sKey = String.format(Locale.US, "%04d-%02d-01", prevYear, prevMonth)
+                val eKey = String.format(
+                    Locale.US,
+                    "%04d-%02d-%02d",
+                    prevYear,
+                    prevMonth,
+                    AnalyticsTimeUtils.daysInMonth(prevYear, prevMonth)
+                )
+                listeningDao.getSessionsForDayKeyRange(sKey, eKey, prevStart, prevEnd)
+            }
+            WrappedPeriod.Last7Days,
+            WrappedPeriod.Last30Days,
+            WrappedPeriod.Last90Days,
+            is WrappedPeriod.CustomRange -> {
+                val span = (periodEndExclusiveMs - periodStartMs).coerceAtLeast(86_400_000L)
+                val prevStart = (periodStartMs - span).coerceAtLeast(0L)
+                listeningDao.getSessionsInRange(prevStart, periodStartMs)
+            }
+            WrappedPeriod.CurrentStreak, WrappedPeriod.AllTime -> emptyList()
+        }
     }
 
     private fun computePeakTimeOfDay(clock: ListeningClockStats): Pair<String, String> {

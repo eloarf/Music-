@@ -52,10 +52,14 @@ class AppContainer(context: Context) {
         AudioEffectsManager(settingsRepository = settingsRepository)
     }
 
+    private val powerManager: android.os.PowerManager? =
+        context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+
     val sessionTracker: ListeningSessionTracker = ListeningSessionTracker(
         analyticsRepository = analyticsRepository,
         settingsRepository = settingsRepository,
-        isBackgroundProvider = { com.example.PersonalMusicApp.isAppInBackground() }
+        isBackgroundProvider = { com.example.PersonalMusicApp.isAppInBackground() },
+        isScreenOffProvider = { powerManager?.let { !it.isInteractive } ?: false }
     ).apply {
         recoverPendingCheckpointOnStartup()
     }

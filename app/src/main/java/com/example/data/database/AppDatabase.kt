@@ -29,6 +29,7 @@ import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
+import com.example.data.database.entity.PlaybackBehaviorEventEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SavedQueueEntity
@@ -59,11 +60,12 @@ import com.example.genres.GenreNormalizer
         ListeningSessionEntity::class,
         ActiveSessionCheckpointEntity::class,
         DailyListeningSummaryEntity::class,
+        PlaybackBehaviorEventEntity::class,
         SongLyricsEntity::class,
         JournalEntryEntity::class,
         SavedQueueEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -659,6 +661,64 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructively extend listening_sessions with granular Wrapped Phase 1 columns.
+                // Historical rows preserve trackingSchemaVersion = 1 so reports never fabricate
+                // pre-v9 shuffle/repeat/speed/screen-off measurements.
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `forwardSeekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `backwardSeekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `forwardSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `backwardSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `resumeCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `replayCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `maxUninterruptedMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `endPositionMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `shuffleEnabledUsed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `repeatModeUsed` TEXT NOT NULL DEFAULT 'OFF'")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `playbackSpeedUsed` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `screenOffListenedMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `hasScreenOffMeasurement` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_sessions` ADD COLUMN `trackingSchemaVersion` INTEGER NOT NULL DEFAULT 1")
+
+                // Extend active_session_checkpoint for process-death durability of new metrics
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `forwardSeekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `backwardSeekCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `forwardSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `backwardSeekDistanceMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `resumeCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `replayCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `maxUninterruptedMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `lastKnownPositionMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `shuffleEnabledUsed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `repeatModeUsed` TEXT NOT NULL DEFAULT 'OFF'")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `playbackSpeedUsed` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `screenOffListenedMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `hasScreenOffMeasurement` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `active_session_checkpoint` ADD COLUMN `trackingSchemaVersion` INTEGER NOT NULL DEFAULT 2")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playback_behavior_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `songId` INTEGER,
+                        `sourceType` TEXT NOT NULL DEFAULT 'OTHER',
+                        `detail` TEXT NOT NULL DEFAULT '',
+                        `timestampMs` INTEGER NOT NULL,
+                        `localDayKey` TEXT NOT NULL DEFAULT '',
+                        `utcOffsetMinutes` INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_behavior_events_timestampMs` ON `playback_behavior_events` (`timestampMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_behavior_events_localDayKey` ON `playback_behavior_events` (`localDayKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_behavior_events_eventType` ON `playback_behavior_events` (`eventType`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_behavior_events_songId` ON `playback_behavior_events` (`songId`)")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> by lazy {
             arrayOf(
                 MIGRATION_1_2,
@@ -667,7 +727,8 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_4_5,
                 MIGRATION_5_6,
                 MIGRATION_6_7,
-                MIGRATION_7_8
+                MIGRATION_7_8,
+                MIGRATION_8_9
             )
         }
 

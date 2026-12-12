@@ -88,6 +88,7 @@ fun PlaylistDetailScreen(
     onPlayPlaylist: (List<Song>, Int, Long, String) -> Unit = { list, idx, _, name ->
         onPlaySongs(list, idx, "PLAYLIST:$name")
     },
+    onShufflePlaylist: ((List<Song>, Long, String) -> Unit)? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onAddToPlaylist: (Long, Long) -> Unit,
@@ -223,11 +224,10 @@ fun PlaylistDetailScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        val shuffled = songs.shuffled()
-                        if (pl != null) {
-                            onPlayPlaylist(shuffled, 0, pl.id, pl.name)
-                        } else {
-                            onPlaySongs(shuffled, 0, "PLAYLIST:Playlist")
+                        when {
+                            pl != null && onShufflePlaylist != null -> onShufflePlaylist(songs, pl.id, pl.name)
+                            pl != null -> onPlayPlaylist(songs.shuffled(), 0, pl.id, pl.name)
+                            else -> onPlaySongs(songs.shuffled(), 0, "PLAYLIST:Playlist")
                         }
                     },
                     modifier = Modifier.weight(1f),

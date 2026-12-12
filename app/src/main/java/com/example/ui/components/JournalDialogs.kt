@@ -97,10 +97,12 @@ fun JournalEntryEditorDialog(
     var customAlbum by remember(initialEntry) { mutableStateOf(initialEntry?.albumSnapshot.orEmpty()) }
     var showSongPicker by remember { mutableStateOf(false) }
 
+    val activeLinked = linkedSong
+    val snapshotTitle = initialEntry?.songTitleSnapshot
     val existingSongLabel = when {
-        linkedSong != null -> "${linkedSong!!.title} — ${linkedSong!!.artist}"
-        !clearedSong && !initialEntry?.songTitleSnapshot.isNullOrBlank() ->
-            "${initialEntry!!.songTitleSnapshot} — ${initialEntry.artistSnapshot.orEmpty()}"
+        activeLinked != null -> "${activeLinked.title} — ${activeLinked.artist}"
+        !clearedSong && initialEntry != null && !snapshotTitle.isNullOrBlank() ->
+            "$snapshotTitle — ${initialEntry.artistSnapshot.orEmpty()}"
         else -> null
     }
 

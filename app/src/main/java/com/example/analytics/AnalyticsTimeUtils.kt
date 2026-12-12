@@ -74,14 +74,14 @@ object AnalyticsTimeUtils {
         session: ListeningSessionEntity,
         fallbackTimeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        return resolvedLocalDayKey(session, fallbackTimeZone).substring(0, 7)
+        return resolvedLocalDayKey(session, fallbackTimeZone).take(7)
     }
 
     fun resolvedYear(
         session: ListeningSessionEntity,
         fallbackTimeZone: TimeZone = TimeZone.getDefault()
     ): Int {
-        return resolvedLocalDayKey(session, fallbackTimeZone).substring(0, 4).toIntOrNull() ?: 1970
+        return resolvedLocalDayKey(session, fallbackTimeZone).take(4).toIntOrNull() ?: 1970
     }
 
     fun parseEpochDay(dateKey: String): Long? {
@@ -185,6 +185,44 @@ object AnalyticsTimeUtils {
         }
         val startMs = cal.timeInMillis
         cal.set(year + 1, Calendar.JANUARY, 1, 0, 0, 0)
+        val endMs = cal.timeInMillis
+        return startMs to endMs
+    }
+
+    fun localMonthBoundsMillis(
+        year: Int,
+        month: Int,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val clampedMonth = month.coerceIn(1, 12)
+        val cal = Calendar.getInstance(timeZone).apply {
+            clear()
+            set(year, clampedMonth - 1, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startMs = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val endMs = cal.timeInMillis
+        return startMs to endMs
+    }
+
+    fun dayKeyBoundsMillis(
+        startDayKey: String,
+        endDayKey: String,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val sEpoch = parseEpochDay(startDayKey) ?: 0L
+        val eEpoch = (parseEpochDay(endDayKey) ?: sEpoch).coerceAtLeast(sEpoch)
+        val (sy, sm, sd) = ymdFromEpochDay(sEpoch)
+        val (ey, em, ed) = ymdFromEpochDay(eEpoch + 1L)
+        val cal = Calendar.getInstance(timeZone)
+        cal.clear()
+        cal.set(sy, sm - 1, sd, 0, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val startMs = cal.timeInMillis
+        cal.clear()
+        cal.set(ey, em - 1, ed, 0, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
         val endMs = cal.timeInMillis
         return startMs to endMs
     }

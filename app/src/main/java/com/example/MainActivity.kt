@@ -389,8 +389,7 @@ private fun PersonalMusicRoot(
                     appContainer.musicRepository.observeAllSongs().first().filter { it.isAvailable }
                 }
                 if (available.isNotEmpty()) {
-                    val shuffled = withContext(Dispatchers.Default) { available.shuffled() }
-                    appContainer.playbackController.playSongs(shuffled, 0, "HOME_SHUFFLE")
+                    appContainer.playbackController.playShuffled(available, "HOME_SHUFFLE")
                     navController.navigate(NowPlayingRoute) { launchSingleTop = true }
                 }
             }
@@ -735,6 +734,9 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
+                        },
                         onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) }
                     )
                 }
@@ -760,6 +762,9 @@ private fun PersonalMusicRoot(
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
                         },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
+                        },
                         onPlayNext = playNextWithUndo,
                         onAddToQueue = addToQueueWithUndo,
                         onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
@@ -778,6 +783,9 @@ private fun PersonalMusicRoot(
                         onBack = { navController.popBackStack() },
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
                         },
                         onPlayNext = playNextWithUndo,
                         onAddToQueue = addToQueueWithUndo,
@@ -798,6 +806,9 @@ private fun PersonalMusicRoot(
                         onBack = { navController.popBackStack() },
                         onPlaySongs = { songs, idx, src ->
                             appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
                         },
                         onPlayNext = playNextWithUndo,
                         onAddToQueue = addToQueueWithUndo,
@@ -830,6 +841,9 @@ private fun PersonalMusicRoot(
                         },
                         onPlayPlaylist = { songs, idx, plId, plName ->
                             appContainer.playbackController.playPlaylist(songs, idx, plId, plName)
+                        },
+                        onShufflePlaylist = { songs, plId, plName ->
+                            appContainer.playbackController.playPlaylistShuffled(songs, plId, plName)
                         },
                         onPlayNext = playNextWithUndo,
                         onAddToQueue = addToQueueWithUndo,

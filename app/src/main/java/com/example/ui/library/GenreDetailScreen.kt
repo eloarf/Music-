@@ -74,6 +74,7 @@ fun GenreDetailScreen(
     playbackState: PlaybackUiState,
     onBack: () -> Unit,
     onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onShuffleSongs: ((List<Song>, String) -> Unit)? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onOpenLyrics: (Long) -> Unit = {},
@@ -234,7 +235,12 @@ fun GenreDetailScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    onPlaySongs(sortedSongs.shuffled(), 0, "GENRE:${genre?.name ?: "Genre"}")
+                                    val src = "GENRE:${genre?.name ?: "Genre"}"
+                                    if (onShuffleSongs != null) {
+                                        onShuffleSongs(sortedSongs, src)
+                                    } else {
+                                        onPlaySongs(sortedSongs.shuffled(), 0, src)
+                                    }
                                 },
                                 modifier = Modifier.weight(1f),
                                 shape = tokens.pillShape

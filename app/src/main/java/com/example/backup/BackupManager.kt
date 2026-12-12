@@ -13,6 +13,7 @@ import com.example.data.database.entity.DailyListeningSummaryEntity
 import com.example.data.database.entity.GenreEntity
 import com.example.data.database.entity.JournalEntryEntity
 import com.example.data.database.entity.ListeningSessionEntity
+import com.example.data.database.entity.PlaybackBehaviorEventEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.PlaylistSongEntity
 import com.example.data.database.entity.SavedQueueEntity
@@ -68,6 +69,7 @@ data class PersonalMusicBackup(
     val journalEntries: List<JournalEntryEntity> = emptyList(),
     val listeningSessions: List<ListeningSessionEntity> = emptyList(),
     val dailySummaries: List<DailyListeningSummaryEntity> = emptyList(),
+    val playbackBehaviorEvents: List<PlaybackBehaviorEventEntity> = emptyList(),
     val savedQueues: List<SavedQueueEntity> = emptyList(),
     val customThemes: List<AppThemeConfig> = emptyList(),
     val userSettings: UserSettings? = null
@@ -140,6 +142,7 @@ class BackupManager(
         val journalEntries = database.journalDao().getAllEntriesOnce()
         val sessions = database.listeningDao().getAllSessionsOnce()
         val daily = database.listeningDao().getAllDailySummariesOnce()
+        val behaviorEvents = database.listeningDao().getAllBehaviorEventsOnce()
         val savedQueues = database.savedQueueDao().getAllQueuesOnce()
         val customThemes = settingsRepository.getCustomThemesOnce()
         val settings = settingsRepository.getSettingsOnce()
@@ -183,6 +186,7 @@ class BackupManager(
             journalEntries = journalEntries,
             listeningSessions = sessions,
             dailySummaries = daily,
+            playbackBehaviorEvents = behaviorEvents,
             savedQueues = savedQueues,
             customThemes = customThemes,
             userSettings = settings
@@ -310,6 +314,7 @@ class BackupManager(
                 database.listeningDao().clearAllSessions()
                 database.listeningDao().clearActiveCheckpoint()
                 database.listeningDao().clearAllDailySummaries()
+                database.listeningDao().clearAllBehaviorEvents()
                 allSongs.forEach { song ->
                     if (song.rating != 0 || song.isFavorite || song.artistsEditedByUser || song.isArtistCreditAmbiguous) {
                         database.songDao().updateSong(
@@ -552,6 +557,19 @@ class BackupManager(
             }
             backup.dailySummaries.forEach { summary ->
                 database.listeningDao().upsertDailySummary(summary)
+            }
+            val existingBehaviorKeys = database.listeningDao().getAllBehaviorEventsOnce()
+                .map { "${it.timestampMs}_${it.eventType}_${it.detail}" }
+                .toHashSet()
+            backup.playbackBehaviorEvents.forEach { ev ->
+                val key = "${ev.timestampMs}_${ev.eventType}_${ev.detail}"
+                if (mode == RestoreMode.REPLACE || key !in existingBehaviorKeys) {
+                    val mappedSongId = ev.songId?.let { oldIdToNewSongId[it] }
+                    database.listeningDao().insertBehaviorEvent(
+                        ev.copy(id = 0L, songId = mappedSongId)
+                    )
+                    existingBehaviorKeys.add(key)
+                }
             }
 
             // 7b. Restore Saved Queues mapped via oldIdToNewSongId
