@@ -905,7 +905,17 @@ class Phase4WrappedOverhaulTest {
 
     @Test
     fun `audio effects manager serializes rapid updates without reverting state`() = runBlocking {
+        settingsRepository.updateSettings {
+            it.copy(
+                eqEnabled = false,
+                eqPresetName = AudioEffectsState.PRESET_FLAT,
+                eqBandLevelsMb = emptyList(),
+                bassBoostStrength = 0,
+                loudnessGainMb = 0
+            )
+        }
         val manager = AudioEffectsManager(settingsRepository)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         manager.selectPreset(AudioEffectsState.PRESET_BASS_BOOST)
         manager.setBassBoostStrength(720)
         manager.setLoudnessGain(450)

@@ -19,6 +19,7 @@ import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.SongLyricsEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
+import com.example.data.model.UserSettings
 import com.example.data.model.toDomain
 import com.example.data.repository.SavedQueueRepository
 import com.example.data.repository.SettingsRepository
@@ -26,6 +27,10 @@ import com.example.data.scanner.FolderPathResolver
 import com.example.data.search.UnifiedSearchEngine
 import com.example.playback.AudioEffectsManager
 import com.example.playback.AudioEffectsState
+import com.example.playback.NativeAudioEffectProvider
+import com.example.playback.NativeBassBoostHandle
+import com.example.playback.NativeEqualizerHandle
+import com.example.playback.NativeLoudnessEnhancerHandle
 import com.example.playback.PlaybackController
 import com.example.widget.PlaybackWidgetProvider
 import kotlinx.coroutines.delay
@@ -320,10 +325,56 @@ class WorkstreamBToGExpansionTest {
         assertEquals(1, results.journalMatches.size)
     }
 
+    private suspend fun resetAudioPreferences() {
+        settingsRepository.updateSettings {
+            it.copy(
+                eqEnabled = false,
+                eqPresetName = AudioEffectsState.PRESET_FLAT,
+                eqBandLevelsMb = emptyList(),
+                bassBoostStrength = 0,
+                loudnessGainMb = 0
+            )
+        }
+    }
+
+    private suspend fun awaitSettings(predicate: (UserSettings) -> Boolean): UserSettings {
+        var attempts = 0
+        while (attempts < 120) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val cur = settingsRepository.getSettingsOnce()
+            if (predicate(cur)) return cur
+            delay(25)
+            attempts++
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        return settingsRepository.getSettingsOnce()
+    }
+
+    private suspend fun awaitManagerState(
+        manager: AudioEffectsManager,
+        predicate: (AudioEffectsState) -> Boolean
+    ): AudioEffectsState {
+        var attempts = 0
+        while (attempts < 120) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val cur = manager.state.value
+            if (predicate(cur)) return cur
+            delay(25)
+            attempts++
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        return manager.state.value
+    }
+
     @Test
     fun `equalizer presets and manager handle unsupported hardware safely and persist levels`() = runBlocking {
+        resetAudioPreferences()
         val manager = AudioEffectsManager(settingsRepository)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         manager.attachToAudioSession(42)
+
+        assertFalse(manager.state.value.isSupported)
+        assertFalse(manager.state.value.isHardwareActive)
 
         val bassPreset = AudioEffectsState.computePresetLevels(AudioEffectsState.PRESET_BASS_BOOST, 5, -1500, 1500)
         assertEquals(5, bassPreset.size)
@@ -334,35 +385,215 @@ class WorkstreamBToGExpansionTest {
         manager.setBandLevel(0, 9999) // Should clamp to max 1500 and switch to Custom
         manager.setBassBoostStrength(750)
         manager.setLoudnessGain(400)
-        repeat(40) {
-            delay(40)
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            val cur = settingsRepository.getSettingsOnce()
-            if (cur.eqEnabled && cur.loudnessGainMb == 400 && cur.bassBoostStrength == 750 &&
-                cur.eqPresetName == AudioEffectsState.PRESET_CUSTOM && cur.eqBandLevelsMb.firstOrNull() == 1500
-            ) return@repeat
-        }
 
-        val savedSettings = settingsRepository.getSettingsOnce()
+        val savedSettings = awaitSettings { cur ->
+            cur.eqEnabled &&
+                cur.loudnessGainMb == 400 &&
+                cur.bassBoostStrength == 750 &&
+                cur.eqPresetName == AudioEffectsState.PRESET_CUSTOM &&
+                cur.eqBandLevelsMb.firstOrNull() == 1500
+        }
         assertTrue(savedSettings.eqEnabled)
         assertEquals(AudioEffectsState.PRESET_CUSTOM, savedSettings.eqPresetName)
         assertEquals(1500, savedSettings.eqBandLevelsMb.first())
         assertEquals(750, savedSettings.bassBoostStrength)
         assertEquals(400, savedSettings.loudnessGainMb)
+        assertFalse(manager.state.value.isSupported)
+        assertFalse(manager.state.value.isHardwareActive)
 
         manager.resetToFlat()
-        repeat(30) {
-            delay(40)
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            val cur = settingsRepository.getSettingsOnce()
-            if (cur.eqPresetName == AudioEffectsState.PRESET_FLAT && cur.loudnessGainMb == 0) return@repeat
+        val afterReset = awaitSettings { cur ->
+            cur.eqPresetName == AudioEffectsState.PRESET_FLAT &&
+                cur.eqBandLevelsMb.all { it == 0 } &&
+                cur.bassBoostStrength == 0 &&
+                cur.loudnessGainMb == 0
         }
-        val afterReset = settingsRepository.getSettingsOnce()
         assertEquals(AudioEffectsState.PRESET_FLAT, afterReset.eqPresetName)
         assertTrue(afterReset.eqBandLevelsMb.all { it == 0 })
         assertEquals(0, afterReset.bassBoostStrength)
         assertEquals(0, afterReset.loudnessGainMb)
         manager.release()
+    }
+
+    @Test
+    fun `equalizer applies all supported presets switches presets updates bands and drives supported hardware`() = runBlocking {
+        resetAudioPreferences()
+        val appliedBands = mutableMapOf<Int, Int>()
+        var hardwareEqEnabled = false
+        var hardwareBassStrength = -1
+        var hardwareLoudnessGain = -1
+        var eqReleased = false
+
+        val fakeProvider = object : NativeAudioEffectProvider {
+            override fun createEqualizer(audioSessionId: Int): NativeEqualizerHandle = object : NativeEqualizerHandle {
+                override val numberOfBands: Int = 5
+                override val bandLevelRange: Pair<Int, Int> = -1200 to 1200
+                override fun getCenterFreqMilliHz(band: Int): Int = listOf(60, 230, 910, 3600, 14000)[band] * 1000
+                override fun setEnabled(enabled: Boolean) {
+                    hardwareEqEnabled = enabled
+                }
+                override fun setBandLevel(band: Int, levelMb: Int) {
+                    appliedBands[band] = levelMb
+                }
+                override fun release() {
+                    eqReleased = true
+                }
+            }
+
+            override fun createBassBoost(audioSessionId: Int): NativeBassBoostHandle = object : NativeBassBoostHandle {
+                override val strengthSupported: Boolean = true
+                override fun setEnabled(enabled: Boolean) = Unit
+                override fun setStrength(strength: Int) {
+                    hardwareBassStrength = strength
+                }
+                override fun release() = Unit
+            }
+
+            override fun createLoudnessEnhancer(audioSessionId: Int): NativeLoudnessEnhancerHandle = object : NativeLoudnessEnhancerHandle {
+                override fun setEnabled(enabled: Boolean) = Unit
+                override fun setTargetGain(gainMb: Int) {
+                    hardwareLoudnessGain = gainMb
+                }
+                override fun release() = Unit
+            }
+        }
+
+        val manager = AudioEffectsManager(settingsRepository, fakeProvider)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        manager.attachToAudioSession(77)
+
+        assertTrue(manager.state.value.isSupported)
+        assertFalse(manager.state.value.isHardwareActive) // Still disabled initially
+        assertEquals(-1200, manager.state.value.minBandLevelMb)
+        assertEquals(1200, manager.state.value.maxBandLevelMb)
+
+        // Apply every built-in preset, verify levels are valid in hardware range and persisted
+        AudioEffectsState.BUILT_IN_PRESETS.forEach { preset ->
+            manager.selectPreset(preset)
+            val expectedLevels = AudioEffectsState.computePresetLevels(preset, 5, -1200, 1200)
+            assertEquals(preset, manager.state.value.presetName)
+            assertTrue(manager.state.value.isHardwareActive)
+            assertTrue(hardwareEqEnabled)
+            assertEquals(expectedLevels, manager.state.value.bandLevelsMb)
+            assertTrue(manager.state.value.bandLevelsMb.all { it in -1200..1200 })
+            expectedLevels.forEachIndexed { idx, lvl -> assertEquals(lvl, appliedBands[idx]) }
+
+            val persisted = awaitSettings { it.eqPresetName == preset && it.eqEnabled && it.eqBandLevelsMb == expectedLevels }
+            assertEquals(preset, persisted.eqPresetName)
+            assertEquals(expectedLevels, persisted.eqBandLevelsMb)
+        }
+
+        // Switch from Acoustic to Electronic, then change band 2 manually -> switches to Custom keeping other preset bands
+        manager.selectPreset(AudioEffectsState.PRESET_ACOUSTIC)
+        manager.selectPreset(AudioEffectsState.PRESET_ELECTRONIC)
+        val electronicLevels = AudioEffectsState.computePresetLevels(AudioEffectsState.PRESET_ELECTRONIC, 5, -1200, 1200)
+        manager.setBandLevel(2, 500)
+        manager.setBassBoostStrength(620)
+        manager.setLoudnessGain(310)
+
+        val customSaved = awaitSettings {
+            it.eqPresetName == AudioEffectsState.PRESET_CUSTOM &&
+                it.eqBandLevelsMb.getOrNull(2) == 500 &&
+                it.bassBoostStrength == 620 &&
+                it.loudnessGainMb == 310
+        }
+        assertEquals(listOf(electronicLevels[0], electronicLevels[1], 500, electronicLevels[3], electronicLevels[4]), customSaved.eqBandLevelsMb)
+        assertEquals(620, hardwareBassStrength)
+        assertEquals(310, hardwareLoudnessGain)
+
+        manager.release()
+        assertTrue(eqReleased)
+        assertFalse(manager.state.value.isHardwareActive)
+    }
+
+    @Test
+    fun `equalizer handles invalid hardware capabilities init failures and restores stored settings across recreation`() = runBlocking {
+        resetAudioPreferences()
+
+        // Seed non-default saved preferences BEFORE attaching unsupported/failing hardware
+        val savedLevels = listOf(400, 200, -100, 150, 350)
+        settingsRepository.updateSettings {
+            it.copy(
+                eqEnabled = true,
+                eqPresetName = AudioEffectsState.PRESET_CUSTOM,
+                eqBandLevelsMb = savedLevels,
+                bassBoostStrength = 550,
+                loudnessGainMb = 250
+            )
+        }
+
+        var invalidHandleReleased = false
+        val zeroBandProvider = object : NativeAudioEffectProvider {
+            override fun createEqualizer(audioSessionId: Int): NativeEqualizerHandle = object : NativeEqualizerHandle {
+                override val numberOfBands: Int = 0
+                override val bandLevelRange: Pair<Int, Int>? = null
+                override fun getCenterFreqMilliHz(band: Int): Int = 0
+                override fun setEnabled(enabled: Boolean) = Unit
+                override fun setBandLevel(band: Int, levelMb: Int) = Unit
+                override fun release() {
+                    invalidHandleReleased = true
+                }
+            }
+            override fun createBassBoost(audioSessionId: Int): NativeBassBoostHandle {
+                throw UnsupportedOperationException("No BassBoost")
+            }
+            override fun createLoudnessEnhancer(audioSessionId: Int): NativeLoudnessEnhancerHandle {
+                throw RuntimeException("No LoudnessEnhancer")
+            }
+        }
+
+        val firstManager = AudioEffectsManager(settingsRepository, zeroBandProvider)
+        awaitManagerState(firstManager) { it.enabled && it.bandLevelsMb == savedLevels }
+
+        firstManager.attachToAudioSession(88)
+        assertTrue(invalidHandleReleased)
+        assertFalse(firstManager.state.value.isSupported)
+        assertFalse(firstManager.state.value.isHardwareActive)
+        assertTrue(firstManager.state.value.enabled)
+        assertEquals(savedLevels, firstManager.state.value.bandLevelsMb)
+
+        // Apply another preset & manual tweak even though hardware reported no support
+        firstManager.selectPreset(AudioEffectsState.PRESET_LATE_NIGHT)
+        firstManager.setBandLevel(4, 275)
+        val lateNight = AudioEffectsState.computePresetLevels(AudioEffectsState.PRESET_LATE_NIGHT, 5, -1500, 1500)
+        val expectedCustom = lateNight.toMutableList().apply { set(4, 275) }
+        awaitSettings {
+            it.eqPresetName == AudioEffectsState.PRESET_CUSTOM && it.eqBandLevelsMb == expectedCustom
+        }
+        firstManager.release()
+
+        // Throwing hardware provider must not crash or corrupt saved preferences on recreation
+        val throwingProvider = object : NativeAudioEffectProvider {
+            override fun createEqualizer(audioSessionId: Int): NativeEqualizerHandle {
+                throw RuntimeException("Native init failed")
+            }
+            override fun createBassBoost(audioSessionId: Int): NativeBassBoostHandle {
+                throw RuntimeException("Native init failed")
+            }
+            override fun createLoudnessEnhancer(audioSessionId: Int): NativeLoudnessEnhancerHandle {
+                throw RuntimeException("Native init failed")
+            }
+        }
+
+        val recreatedManager = AudioEffectsManager(settingsRepository, throwingProvider)
+        awaitManagerState(recreatedManager) { it.enabled && it.bandLevelsMb == expectedCustom }
+        recreatedManager.attachToAudioSession(99)
+
+        val restored = recreatedManager.state.value
+        assertFalse(restored.isSupported)
+        assertFalse(restored.isHardwareActive)
+        assertTrue(restored.enabled)
+        assertEquals(AudioEffectsState.PRESET_CUSTOM, restored.presetName)
+        assertEquals(expectedCustom, restored.bandLevelsMb)
+        assertEquals(550, restored.bassBoostStrength)
+        assertEquals(250, restored.loudnessGainMb)
+
+        val diskSettings = settingsRepository.getSettingsOnce()
+        assertEquals(AudioEffectsState.PRESET_CUSTOM, diskSettings.eqPresetName)
+        assertEquals(expectedCustom, diskSettings.eqBandLevelsMb)
+        assertEquals(550, diskSettings.bassBoostStrength)
+        assertEquals(250, diskSettings.loudnessGainMb)
+        recreatedManager.release()
     }
 
     @Test

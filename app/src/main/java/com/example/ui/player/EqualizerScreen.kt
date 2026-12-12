@@ -76,12 +76,11 @@ fun EqualizerScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Equalizer & Effects", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = if (state.attachedAudioSessionId > 0 && state.isSupported) {
-                        "Hardware DSP active · ${state.bandCount} bands"
-                    } else if (state.attachedAudioSessionId == 0) {
-                        "Start playback to attach live audio session"
-                    } else {
-                        "Device hardware equalizer unavailable — settings saved"
+                    text = when {
+                        state.attachedAudioSessionId == 0 -> "Start playback to attach live audio session"
+                        !state.isSupported -> "Device hardware equalizer unavailable — settings saved"
+                        state.isHardwareActive -> "Hardware DSP active · ${state.bandCount} bands"
+                        else -> "Hardware DSP ready · ${state.bandCount} bands (off)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
