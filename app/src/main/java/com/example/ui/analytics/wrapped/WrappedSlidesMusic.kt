@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +49,13 @@ fun WrappedArtistUniverseSlide(
 ) {
     val tokens = LocalPersonalThemeTokens.current
     val universe = report.extended.artistUniverse
+    val summaries = report.extended.topRankingSummaries
+    var sortByPlays by remember { mutableStateOf(false) }
+    val artists = if (sortByPlays && universe.artistsByPlays.isNotEmpty()) {
+        universe.artistsByPlays
+    } else {
+        universe.topArtists
+    }
 
     ThemedCard(modifier = Modifier.fillMaxSize().testTag("wrapped_slide_artists")) {
         Column(
@@ -58,9 +66,42 @@ fun WrappedArtistUniverseSlide(
         ) {
             Text("Artist Universe & Collabs", style = MaterialTheme.typography.headlineSmall)
 
-            universe.collabOverlapDisclosure?.let { note ->
-                ThemedCard(containerColor = tokens.primary.copy(alpha = 0.1f)) {
-                    Text(note, style = MaterialTheme.typography.bodySmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !sortByPlays,
+                    onClick = { sortByPlays = false },
+                    label = { Text("By Time") },
+                    modifier = Modifier.testTag("wrapped_artists_by_time")
+                )
+                FilterChip(
+                    selected = sortByPlays,
+                    onClick = { sortByPlays = true },
+                    label = { Text("By Plays") },
+                    modifier = Modifier.testTag("wrapped_artists_by_plays")
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    "${universe.totalUniqueArtistsCount} artists",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.mutedText
+                )
+            }
+
+            if (artists.isNotEmpty()) {
+                ThemedCard(containerColor = tokens.surfaceVariant) {
+                    Text(
+                        text = "Top 5 share: ${String.format(Locale.US, "%.1f", summaries.top5ArtistsTimeSharePercent)}% · Top 10 share: ${String.format(Locale.US, "%.1f", summaries.top10ArtistsTimeSharePercent)}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.primary
+                    )
+                    (summaries.top5ArtistsDisclosure ?: universe.collabOverlapDisclosure)?.let { note ->
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(note, style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                    }
                 }
             }
 
@@ -87,7 +128,7 @@ fun WrappedArtistUniverseSlide(
                 }
             }
 
-            universe.topArtists.forEach { artist ->
+            artists.forEach { artist ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -108,7 +149,11 @@ fun WrappedArtistUniverseSlide(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(artist.artistName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "${FormatUtils.formatListeningTime(artist.totalMs)} (${String.format(Locale.US, "%.1f", artist.timeSharePercent)}%) · ${artist.uniqueSongs} songs · ${artist.soloSessionsCount} solo / ${artist.collabSessionsCount} collab",
+                            if (sortByPlays) {
+                                "${artist.qualifiedPlays}x (${String.format(Locale.US, "%.1f", artist.qualifiedPlaySharePercent)}% plays) · ${FormatUtils.formatListeningTime(artist.totalMs)} · ${artist.uniqueSongs} songs · ${artist.uniqueAlbumsCount} albums"
+                            } else {
+                                "${FormatUtils.formatListeningTime(artist.totalMs)} (${String.format(Locale.US, "%.1f", artist.timeSharePercent)}%) · ${String.format(Locale.US, "%.1f", artist.qualifiedPlaySharePercent)}% plays · ${artist.uniqueSongs} songs · ${String.format(Locale.US, "%.0f", artist.completionRatePercent)}% comp"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.mutedText,
                             maxLines = 2,
@@ -127,7 +172,13 @@ fun WrappedAlbumObsessionSlide(
     onInspect: (WrappedDrilldownTarget) -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    val albums = report.extended.topAlbums
+    var sortByPlays by remember { mutableStateOf(false) }
+    val albums = if (sortByPlays && report.extended.albumsByPlays.isNotEmpty()) {
+        report.extended.albumsByPlays
+    } else {
+        report.extended.topAlbums
+    }
+    val dominantAlbum = report.extended.topRankingSummaries.mostDominantAlbum
 
     ThemedCard(modifier = Modifier.fillMaxSize().testTag("wrapped_slide_albums")) {
         Column(
@@ -137,11 +188,36 @@ fun WrappedAlbumObsessionSlide(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Album Depth & Full Runs", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Shows how deeply you explored each album's tracklist and front-to-back sessions.",
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.mutedText
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !sortByPlays,
+                    onClick = { sortByPlays = false },
+                    label = { Text("By Time") },
+                    modifier = Modifier.testTag("wrapped_albums_by_time")
+                )
+                FilterChip(
+                    selected = sortByPlays,
+                    onClick = { sortByPlays = true },
+                    label = { Text("By Plays") },
+                    modifier = Modifier.testTag("wrapped_albums_by_plays")
+                )
+            }
+            dominantAlbum?.let { dom ->
+                ThemedCard(
+                    containerColor = tokens.primary.copy(alpha = 0.1f),
+                    onClick = { onInspect(WrappedDrilldownTarget.Album(dom)) }
+                ) {
+                    Text("Dominant Album: ${dom.albumName}", style = MaterialTheme.typography.labelMedium, color = tokens.primary)
+                    Text(
+                        "${dom.albumArtist} · ${String.format(Locale.US, "%.1f", dom.timeSharePercent)}% listening time · ${String.format(Locale.US, "%.1f", dom.qualifiedPlaySharePercent)}% plays",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
 
             albums.forEach { alb ->
                 ThemedCard(
@@ -159,7 +235,13 @@ fun WrappedAlbumObsessionSlide(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(alb.albumName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${alb.albumArtist} · ${FormatUtils.formatListeningTime(alb.totalMs)} (${String.format(Locale.US, "%.1f", alb.timeSharePercent)}%)", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${alb.albumArtist} · ${FormatUtils.formatListeningTime(alb.totalMs)} (${String.format(Locale.US, "%.1f", alb.timeSharePercent)}%) · ${alb.qualifiedPlays}x (${String.format(Locale.US, "%.1f", alb.qualifiedPlaySharePercent)}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -171,7 +253,7 @@ fun WrappedAlbumObsessionSlide(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "${alb.heardTracksCount}/${alb.libraryTracksCount} library tracks (${String.format(Locale.US, "%.0f", alb.exploredPercent)}% explored) · ${alb.frontToBackRunCount} front-to-back run(s)",
+                        "${alb.heardTracksCount}/${alb.libraryTracksCount} tracks (${String.format(Locale.US, "%.0f", alb.exploredPercent)}% explored) · ${String.format(Locale.US, "%.0f", alb.avgTrackCompletionPercent)}% avg comp · ${alb.frontToBackRunCount} full run(s)",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.mutedText
                     )
@@ -188,6 +270,7 @@ fun WrappedGenresAndShiftsSlide(
 ) {
     val tokens = LocalPersonalThemeTokens.current
     val gu = report.extended.genreUniverse
+    val dominantGenre = report.extended.topRankingSummaries.mostDominantGenre
     val monthlyTop = report.monthlyTopSongs
 
     ThemedCard(modifier = Modifier.fillMaxSize().testTag("wrapped_slide_genres")) {
@@ -202,6 +285,19 @@ fun WrappedGenresAndShiftsSlide(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatMiniTile("Diversity Index", "${gu.diversityIndexScore}/100", Modifier.weight(1f))
                 StatMiniTile("Unclassified", "${String.format(Locale.US, "%.1f", gu.unclassifiedPercent)}%", Modifier.weight(1f))
+            }
+
+            dominantGenre?.let { dom ->
+                ThemedCard(
+                    containerColor = tokens.primary.copy(alpha = 0.1f),
+                    onClick = { onInspect(WrappedDrilldownTarget.Genre(dom)) }
+                ) {
+                    Text("Dominant Genre: ${dom.name}", style = MaterialTheme.typography.labelMedium, color = tokens.primary)
+                    Text(
+                        "${String.format(Locale.US, "%.1f", dom.percentage)}% of listening time · ${String.format(Locale.US, "%.1f", dom.qualifiedPlaySharePercent)}% of qualified plays · ${dom.uniqueArtistsCount} artist(s)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
 
             gu.stats.take(10).forEach { g ->
@@ -223,8 +319,17 @@ fun WrappedGenresAndShiftsSlide(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(g.name, style = MaterialTheme.typography.titleSmall)
-                            Text("${String.format(Locale.US, "%.1f", g.percentage)}% · ${FormatUtils.formatListeningTime(g.totalMs)}", style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                            Text(
+                                "${String.format(Locale.US, "%.1f", g.percentage)}% (${String.format(Locale.US, "%.1f", g.qualifiedPlaySharePercent)}% plays)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedText
+                            )
                         }
+                        Text(
+                            "${FormatUtils.formatListeningTime(g.totalMs)} · ${g.uniqueSongs} songs · ${g.uniqueArtistsCount} artists",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedText
+                        )
                         Spacer(modifier = Modifier.height(3.dp))
                         LinearProgressIndicator(
                             progress = { (g.percentage.toFloat() / 100f).coerceIn(0f, 1f) },

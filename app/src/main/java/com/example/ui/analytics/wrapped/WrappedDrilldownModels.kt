@@ -7,6 +7,7 @@ import com.example.analytics.WrappedArtistDeepStat
 import com.example.analytics.WrappedComparisonSummary
 import com.example.analytics.WrappedDiscoveryReceipt
 import com.example.analytics.WrappedGenreDeepStat
+import com.example.analytics.WrappedMonthlyStoryStat
 import com.example.analytics.WrappedSongDeepStat
 import com.example.analytics.WrappedSongSkipDeepStat
 
@@ -18,6 +19,7 @@ enum class WrappedChapter(val shortTitle: String, val fullTitle: String) {
     ARTIST_UNIVERSE("Artists", "Artist Universe & Collabs"),
     ALBUM_OBSESSION("Albums", "Album Depth & Runs"),
     GENRES_AND_SHIFTS("Genres", "Genres & Monthly Shifts"),
+    MONTHLY_TIMELINE("Months", "Monthly Storytelling & Timeline"),
     SKIPS_AND_LOYALTY("Skips", "Skips vs Unskippables"),
     CLOCK_AND_HEATMAP("Clock", "Clock, Heatmap & Screen-Off"),
     COMPARISONS_AND_DISCOVERY("Shifts", "Comparisons & Comebacks"),
@@ -30,6 +32,7 @@ sealed interface WrappedDrilldownTarget {
     data class Artist(val stat: WrappedArtistDeepStat) : WrappedDrilldownTarget
     data class Album(val stat: WrappedAlbumDeepStat) : WrappedDrilldownTarget
     data class Genre(val stat: WrappedGenreDeepStat) : WrappedDrilldownTarget
+    data class MonthStory(val stat: WrappedMonthlyStoryStat) : WrappedDrilldownTarget
     data class CalendarDay(
         val day: CalendarHeatmapDay,
         val biggestDay: BiggestListeningDayStat?

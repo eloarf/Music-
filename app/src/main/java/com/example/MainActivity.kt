@@ -880,7 +880,16 @@ private fun PersonalMusicRoot(
                 composable<WrappedReportRoute> {
                     WrappedReportScreen(
                         viewModel = analyticsViewModel,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName))
+                        },
+                        onOpenAlbum = { albumName, artistName ->
+                            navController.navigate(AlbumDetailRoute(albumName, artistName))
+                        },
+                        onOpenGenre = { genreId ->
+                            navController.navigate(GenreDetailRoute(genreId))
+                        }
                     )
                 }
 

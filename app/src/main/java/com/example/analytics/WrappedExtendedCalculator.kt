@@ -1,19 +1,15 @@
 package com.example.analytics
 
-import com.example.artists.ArtistCreditResolver
+import com.example.artists.CanonicalArtistMapping
 import com.example.data.database.dao.SongWithRelations
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaybackBehaviorEventEntity
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.ceil
-import kotlin.math.ln
 import kotlin.math.max
-import kotlin.math.min
 
 internal object WrappedExtendedCalculator {
 
-    private const val FRONT_TO_BACK_GAP_MS = 15L * 60_000L
     private const val EARLY_SKIP_MS = 15_000L
     private const val MIN_RATE_ATTEMPTS = 3
 
@@ -25,7 +21,8 @@ internal object WrappedExtendedCalculator {
         allSongsWithRel: List<SongWithRelations>,
         songsById: Map<Long, SongWithRelations>,
         genreColorMap: Map<String, Long>,
-        aliasMap: Map<String, com.example.artists.CanonicalArtistMapping>,
+        genreIdMap: Map<String, Long> = emptyMap(),
+        aliasMap: Map<String, CanonicalArtistMapping>,
         protections: Set<String>,
         firstPlayBySongId: Map<Long, Long>,
         lastPlayBeforeBySongId: Map<Long, Long>,
@@ -89,37 +86,78 @@ internal object WrappedExtendedCalculator {
         val avgSessionMs = if (totalAttempts > 0) totalMs / totalAttempts else 0L
         val avgCompletionPct = computeAverageCompletionPercent(sessions, songsById)
 
-        // Deep Song Stats
-        val (songsByTime, songsByPlays, unskippableGems) = computeDeepSongs(
+        // Deep Song Stats (full list before slicing to top 25)
+        val (songsByTime, songsByPlays, unskippableGems) = WrappedEntityAnalyticsCalculator.computeDeepSongs(
             sessions = sessions,
             totalMsAll = totalMs,
+            totalQualifiedPlaysAll = qualifiedPlays,
+            totalAttemptsAll = totalAttempts,
+            totalActiveDaysAll = activeDayKeys.size,
             songsById = songsById,
             timeZone = timeZone
         )
 
         // Artist Universe
-        val artistUniverse = computeArtistUniverse(
+        val artistResult = WrappedEntityAnalyticsCalculator.computeArtistUniverse(
             sessions = sessions,
             totalMsAll = totalMs,
+            totalQualifiedPlaysAll = qualifiedPlays,
+            totalAttemptsAll = totalAttempts,
             songsById = songsById,
             aliasMap = aliasMap,
             protections = protections,
             timeZone = timeZone
         )
+        val artistUniverse = artistResult.universe
 
-        // Deep Albums (with library tracks explored % & front-to-back runs)
-        val topAlbums = computeAlbumDeepStats(
+        // Deep Albums (time + plays sorted)
+        val (albumsByTime, albumsByPlays) = WrappedEntityAnalyticsCalculator.computeAlbumDeepStats(
             sessions = sessions,
             totalMsAll = totalMs,
+            totalQualifiedPlaysAll = qualifiedPlays,
             allSongsWithRel = allSongsWithRel,
-            songsById = songsById
+            songsById = songsById,
+            timeZone = timeZone
         )
 
-        // Genre Universe + Diversity Index + Monthly Genre Leaders
-        val genreUniverse = computeGenreUniverse(
+        // Genre Universe
+        val genreUniverse = WrappedEntityAnalyticsCalculator.computeGenreUniverse(
             sessions = sessions,
+            totalQualifiedPlaysAll = qualifiedPlays,
             songsById = songsById,
             genreColorMap = genreColorMap,
+            genreIdMap = genreIdMap,
+            aliasMap = aliasMap,
+            protections = protections,
+            timeZone = timeZone
+        )
+
+        // Top-Ranking Summaries (computed on full rankings before take())
+        val topRankingSummaries = WrappedEntityAnalyticsCalculator.computeTopRankingSummaries(
+            totalMsAll = totalMs,
+            songsByTime = songsByTime,
+            songsByPlays = songsByPlays,
+            artistResult = artistResult,
+            albumsByTime = albumsByTime,
+            genreUniverse = genreUniverse
+        )
+
+        // 1B: Monthly Storytelling & Visual Timeline
+        val monthlyTimeline = WrappedMonthlyStoryCalculator.computeTimeline(
+            period = period,
+            sessions = sessions,
+            priorComparisonSessions = priorComparisonSessions,
+            songsById = songsById,
+            genreColorMap = genreColorMap,
+            genreIdMap = genreIdMap,
+            aliasMap = aliasMap,
+            protections = protections,
+            firstPlayBySongId = firstPlayBySongId,
+            lastPlayBeforeBySongId = lastPlayBeforeBySongId,
+            totalPeriodMs = totalMs,
+            periodStartMs = periodStartMs,
+            periodEndExclusiveMs = periodEndExclusiveMs,
+            nowMs = nowMs,
             timeZone = timeZone
         )
 
@@ -147,7 +185,7 @@ internal object WrappedExtendedCalculator {
             avgCompletionPercent = avgCompletionPct,
             avgSessionMs = avgSessionMs,
             uniqueSongs = songsByTime.size,
-            uniqueArtists = artistUniverse.topArtists.size,
+            uniqueArtists = artistUniverse.totalUniqueArtistsCount,
             uniqueAlbums = uniqueAlbums,
             uniqueGenres = genreUniverse.stats.count { !it.isUnclassified },
             activeDays = activeDayKeys.size,
@@ -215,7 +253,7 @@ internal object WrappedExtendedCalculator {
             songsByTime = songsByTime,
             songsByPlays = songsByPlays,
             artistUniverse = artistUniverse,
-            topAlbums = topAlbums,
+            topAlbums = albumsByTime,
             skipDeepStats = skipDeepStats,
             timeStats = timeAndContext,
             behaviorStats = behaviorAndModes,
@@ -229,14 +267,17 @@ internal object WrappedExtendedCalculator {
             songsByTime = songsByTime.take(25),
             songsByPlays = songsByPlays.take(25),
             artistUniverse = artistUniverse,
-            topAlbums = topAlbums.take(15),
+            topAlbums = albumsByTime.take(15),
+            albumsByPlays = albumsByPlays.take(15),
             genreUniverse = genreUniverse,
             skipDeepStats = skipDeepStats,
             timeAndContext = timeAndContext,
             behaviorAndModes = behaviorAndModes,
             comparisons = comparisons,
             discoveryDeepStats = discoveryDeepStats,
-            receipts = receipts
+            receipts = receipts,
+            topRankingSummaries = topRankingSummaries,
+            monthlyTimeline = monthlyTimeline
         )
     }
 
@@ -311,522 +352,6 @@ internal object WrappedExtendedCalculator {
             }
         }
         return if (counted > 0) (sumRatio / counted.toDouble()).coerceIn(0.0, 100.0) else 0.0
-    }
-
-    private fun computeDeepSongs(
-        sessions: List<ListeningSessionEntity>,
-        totalMsAll: Long,
-        songsById: Map<Long, SongWithRelations>,
-        timeZone: TimeZone
-    ): Triple<List<WrappedSongDeepStat>, List<WrappedSongDeepStat>, List<WrappedSongDeepStat>> {
-        class SongAcc(
-            val songId: Long?,
-            val title: String,
-            val artist: String,
-            val album: String,
-            val artworkPath: String?,
-            val durationMs: Long
-        ) {
-            var totalMs = 0L
-            var attempts = 0
-            var qualified = 0
-            var completed = 0
-            var partial = 0
-            var explicitSkips = 0
-            var replays = 0
-            var resumes = 0
-            var maxSingleSessionMs = 0L
-            var completionSum = 0.0
-            var completionCount = 0
-            val playsByDay = HashMap<String, Int>()
-            val playsByHour = HashMap<String, Int>()
-            val distinctWeeks = HashSet<Long>()
-            val distinctMonths = HashSet<String>()
-            var firstDay: String? = null
-            var lastDay: String? = null
-        }
-
-        val accMap = LinkedHashMap<String, SongAcc>()
-        sessions.forEach { s ->
-            val song = s.songId?.let { songsById[it]?.song }
-            val title = song?.title ?: s.songTitleSnapshot
-            val artist = song?.artist ?: s.artistSnapshot
-            val album = song?.album ?: s.albumSnapshot
-            val art = song?.artworkPath
-            val dur = max(s.durationAtPlaybackMs, song?.durationMs ?: 0L)
-            val key = s.songId?.let { "id:$it" }
-                ?: "t:${title.lowercase(Locale.US)}||${artist.lowercase(Locale.US)}"
-
-            val acc = accMap.getOrPut(key) { SongAcc(s.songId, title, artist, album, art, dur) }
-            val listened = s.actualListenedMs.coerceAtLeast(0L)
-            acc.totalMs += listened
-            acc.attempts++
-            val isQual = AnalyticsTimeUtils.resolvedIsQualifiedPlay(s)
-            if (isQual) acc.qualified++
-            if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) acc.completed++
-            else if (s.completionStatus == ListeningSessionEntity.STATUS_PARTIAL) acc.partial++
-            if (s.endReason == ListeningSessionEntity.REASON_SKIPPED_NEXT ||
-                s.endReason == ListeningSessionEntity.REASON_SKIPPED_PREVIOUS
-            ) acc.explicitSkips++
-            acc.replays += s.replayCount + if (s.replayCount == 0 && s.isReplayed) 1 else 0
-            acc.resumes += s.resumeCount
-            if (listened > acc.maxSingleSessionMs) acc.maxSingleSessionMs = listened
-
-            if (dur > 0L) {
-                acc.completionSum += (listened.toDouble() / dur.toDouble()).coerceIn(0.0, 1.0) * 100.0
-                acc.completionCount++
-            } else {
-                acc.completionSum += if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) 100.0 else if (isQual) 55.0 else 15.0
-                acc.completionCount++
-            }
-
-            val dayKey = AnalyticsTimeUtils.resolvedLocalDayKey(s, timeZone)
-            acc.playsByDay[dayKey] = (acc.playsByDay[dayKey] ?: 0) + 1
-            val hour = AnalyticsTimeUtils.localHourFor(s.sessionStart, AnalyticsTimeUtils.effectiveUtcOffsetMinutes(s, timeZone))
-            val hourBucket = "$dayKey@${String.format(Locale.US, "%02d", hour)}"
-            acc.playsByHour[hourBucket] = (acc.playsByHour[hourBucket] ?: 0) + 1
-            acc.distinctMonths += dayKey.take(7)
-            AnalyticsTimeUtils.parseEpochDay(dayKey)?.let { ep ->
-                acc.distinctWeeks += (ep + 3L) / 7L
-            }
-            if (acc.firstDay == null || dayKey < acc.firstDay!!) acc.firstDay = dayKey
-            if (acc.lastDay == null || dayKey > acc.lastDay!!) acc.lastDay = dayKey
-        }
-
-        fun toStat(acc: SongAcc): WrappedSongDeepStat {
-            val peakDay = acc.playsByDay.entries.maxWithOrNull(
-                compareBy<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key }
-            )
-            val peakHour = acc.playsByHour.entries.maxWithOrNull(
-                compareBy<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key }
-            )
-            val peakHourFmt = peakHour?.key?.let {
-                val parts = it.split("@")
-                if (parts.size == 2) "${parts[0]} at ${parts[1]}:00" else it
-            }
-            return WrappedSongDeepStat(
-                rank = 0,
-                isTiedRank = false,
-                songId = acc.songId,
-                title = acc.title,
-                artist = acc.artist,
-                album = acc.album,
-                artworkPath = acc.artworkPath,
-                durationMs = acc.durationMs,
-                totalMs = acc.totalMs,
-                timeSharePercent = WrappedMetricsCalculator.safePercent(acc.totalMs.toDouble(), totalMsAll.toDouble()),
-                attempts = acc.attempts,
-                qualifiedPlays = acc.qualified,
-                completedPlays = acc.completed,
-                partialPlays = acc.partial,
-                explicitSkips = acc.explicitSkips,
-                replays = acc.replays,
-                resumes = acc.resumes,
-                avgCompletionPercent = if (acc.completionCount > 0) acc.completionSum / acc.completionCount else 0.0,
-                longestSingleSessionMs = acc.maxSingleSessionMs,
-                maxPlaysSingleDay = peakDay?.value ?: 0,
-                maxPlaysDayKey = peakDay?.key,
-                maxPlaysSingleHour = peakHour?.value ?: 0,
-                maxPlaysHourLabel = peakHourFmt,
-                distinctDays = acc.playsByDay.size,
-                distinctWeeks = acc.distinctWeeks.size,
-                distinctMonths = acc.distinctMonths.size,
-                firstPlayedDayKey = acc.firstDay,
-                lastPlayedDayKey = acc.lastDay
-            )
-        }
-
-        val rawStats = accMap.values.map(::toStat)
-
-        fun applyDenseTiedRanks(
-            sorted: List<WrappedSongDeepStat>,
-            metric: (WrappedSongDeepStat) -> Long
-        ): List<WrappedSongDeepStat> {
-            val freq = HashMap<Long, Int>()
-            sorted.forEach { s -> val v = metric(s); freq[v] = (freq[v] ?: 0) + 1 }
-            var currentRank = 1
-            return sorted.mapIndexed { idx, s ->
-                if (idx > 0 && metric(s) != metric(sorted[idx - 1])) {
-                    currentRank = idx + 1
-                }
-                s.copy(rank = currentRank, isTiedRank = (freq[metric(s)] ?: 0) > 1)
-            }
-        }
-
-        val byTime = applyDenseTiedRanks(
-            rawStats.sortedWith(
-                compareByDescending<WrappedSongDeepStat> { it.totalMs }
-                    .thenByDescending { it.qualifiedPlays }
-                    .thenBy { it.title.lowercase(Locale.US) }
-            )
-        ) { it.totalMs }
-
-        val byPlays = applyDenseTiedRanks(
-            rawStats.sortedWith(
-                compareByDescending<WrappedSongDeepStat> { it.qualifiedPlays }
-                    .thenByDescending { it.totalMs }
-                    .thenBy { it.title.lowercase(Locale.US) }
-            )
-        ) { it.qualifiedPlays.toLong() }
-
-        val unskippable = rawStats
-            .filter { it.qualifiedPlays >= MIN_RATE_ATTEMPTS }
-            .sortedWith(
-                compareBy<WrappedSongDeepStat> { it.explicitSkips }
-                    .thenByDescending { it.avgCompletionPercent }
-                    .thenByDescending { it.qualifiedPlays }
-                    .thenByDescending { it.totalMs }
-            )
-            .take(10)
-
-        return Triple(byTime, byPlays, unskippable)
-    }
-
-    private fun computeArtistUniverse(
-        sessions: List<ListeningSessionEntity>,
-        totalMsAll: Long,
-        songsById: Map<Long, SongWithRelations>,
-        aliasMap: Map<String, com.example.artists.CanonicalArtistMapping>,
-        protections: Set<String>,
-        timeZone: TimeZone
-    ): WrappedArtistUniverse {
-        if (sessions.isEmpty()) return WrappedArtistUniverse()
-
-        class ArtistAcc(val key: String, val name: String) {
-            var artworkPath: String? = null
-            var totalMs = 0L
-            var attempts = 0
-            var qualified = 0
-            var completed = 0
-            var explicitSkips = 0
-            var completionSum = 0.0
-            var completionCount = 0
-            var soloCount = 0
-            var collabCount = 0
-            val trackKeys = HashSet<String>()
-            val dayKeys = HashSet<String>()
-            val weeks = HashSet<Long>()
-            val months = HashSet<String>()
-            val songMs = HashMap<String, Pair<String, Long>>()
-            val albumMs = HashMap<String, Pair<String, Long>>()
-        }
-
-        class PairAcc(val a: String, val b: String) {
-            var totalMs = 0L
-            var sessions = 0
-            val tracks = HashSet<String>()
-        }
-
-        val accMap = LinkedHashMap<String, ArtistAcc>()
-        val pairMap = HashMap<String, PairAcc>()
-        var multiArtistSessions = 0
-
-        sessions.forEach { s ->
-            val resolved = ArtistCreditResolver.resolveSessionArtists(s, songsById, aliasMap, protections)
-            val song = s.songId?.let { songsById[it]?.song }
-            val art = song?.artworkPath
-            val songTitle = song?.title ?: s.songTitleSnapshot
-            val albumTitle = song?.album ?: s.albumSnapshot
-            val trackKey = s.songId?.let { "id:$it" } ?: songTitle.lowercase(Locale.US)
-            val dur = max(s.durationAtPlaybackMs, song?.durationMs ?: 0L)
-            val listened = s.actualListenedMs.coerceAtLeast(0L)
-            val isCollab = resolved.size > 1
-            if (isCollab) multiArtistSessions++
-            val dayKey = AnalyticsTimeUtils.resolvedLocalDayKey(s, timeZone)
-            val ym = dayKey.take(7)
-            val weekIdx = AnalyticsTimeUtils.parseEpochDay(dayKey)?.let { (it + 3L) / 7L }
-
-            val compPct = if (dur > 0L) {
-                (listened.toDouble() / dur.toDouble()).coerceIn(0.0, 1.0) * 100.0
-            } else if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) 100.0 else 50.0
-
-            resolved.forEach { (normKey, displayName) ->
-                val acc = accMap.getOrPut(normKey) { ArtistAcc(normKey, displayName) }
-                if (acc.artworkPath == null && art != null) acc.artworkPath = art
-                acc.totalMs += listened
-                acc.attempts++
-                if (AnalyticsTimeUtils.resolvedIsQualifiedPlay(s)) acc.qualified++
-                if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) acc.completed++
-                if (s.endReason == ListeningSessionEntity.REASON_SKIPPED_NEXT ||
-                    s.endReason == ListeningSessionEntity.REASON_SKIPPED_PREVIOUS
-                ) acc.explicitSkips++
-                acc.completionSum += compPct
-                acc.completionCount++
-                if (isCollab) acc.collabCount++ else acc.soloCount++
-                acc.trackKeys += trackKey
-                acc.dayKeys += dayKey
-                if (weekIdx != null) acc.weeks += weekIdx
-                acc.months += ym
-                val prevSong = acc.songMs[trackKey]
-                acc.songMs[trackKey] = songTitle to ((prevSong?.second ?: 0L) + listened)
-                if (albumTitle.isNotBlank() && albumTitle != "Unknown Album") {
-                    val albKey = albumTitle.lowercase(Locale.US)
-                    val prevAlb = acc.albumMs[albKey]
-                    acc.albumMs[albKey] = albumTitle to ((prevAlb?.second ?: 0L) + listened)
-                }
-            }
-
-            if (resolved.size >= 2) {
-                for (i in 0 until resolved.size) {
-                    for (j in i + 1 until resolved.size) {
-                        val first = resolved[i]
-                        val second = resolved[j]
-                        val (orderedA, orderedB) = if (first.first <= second.first) first to second else second to first
-                        val pk = "${orderedA.first}||${orderedB.first}"
-                        val pAcc = pairMap.getOrPut(pk) { PairAcc(orderedA.second, orderedB.second) }
-                        pAcc.totalMs += listened
-                        pAcc.sessions++
-                        pAcc.tracks += trackKey
-                    }
-                }
-            }
-        }
-
-        val sorted = accMap.values.sortedWith(
-            compareByDescending<ArtistAcc> { it.totalMs }
-                .thenByDescending { it.qualified }
-                .thenBy { it.name.lowercase(Locale.US) }
-        )
-        val msFreq = HashMap<Long, Int>()
-        sorted.forEach { msFreq[it.totalMs] = (msFreq[it.totalMs] ?: 0) + 1 }
-
-        var rank = 1
-        val deepList = sorted.mapIndexed { idx, acc ->
-            if (idx > 0 && acc.totalMs != sorted[idx - 1].totalMs) rank = idx + 1
-            WrappedArtistDeepStat(
-                rank = rank,
-                isTiedRank = (msFreq[acc.totalMs] ?: 0) > 1,
-                artistKey = acc.key,
-                artistName = acc.name,
-                artworkPath = acc.artworkPath,
-                totalMs = acc.totalMs,
-                timeSharePercent = WrappedMetricsCalculator.safePercent(acc.totalMs.toDouble(), totalMsAll.toDouble()),
-                attempts = acc.attempts,
-                qualifiedPlays = acc.qualified,
-                completedPlays = acc.completed,
-                explicitSkips = acc.explicitSkips,
-                skipRatePercent = WrappedMetricsCalculator.safePercent(acc.explicitSkips.toDouble(), acc.attempts.toDouble()),
-                avgCompletionPercent = if (acc.completionCount > 0) acc.completionSum / acc.completionCount else 0.0,
-                uniqueSongs = acc.trackKeys.size,
-                soloSessionsCount = acc.soloCount,
-                collabSessionsCount = acc.collabCount,
-                distinctDays = acc.dayKeys.size,
-                distinctWeeks = acc.weeks.size,
-                distinctMonths = acc.months.size,
-                longestArtistStreakDays = AnalyticsTimeUtils.computeLongestStreakDays(acc.dayKeys),
-                definingTrackTitle = acc.songMs.values.maxByOrNull { it.second }?.first,
-                definingAlbumName = acc.albumMs.values.maxByOrNull { it.second }?.first
-            )
-        }
-
-        val sumShares = deepList.sumOf { it.timeSharePercent }
-        val overlapDisclosure = if (multiArtistSessions > 0 || sumShares > 100.1) {
-            "Collaborative tracks credit full listening time to each credited artist (combined shares sum to ${String.format(Locale.US, "%.1f", sumShares)}%)."
-        } else null
-
-        val mostConsistent = deepList
-            .filter { it.distinctWeeks >= 2 || it.distinctDays >= 3 }
-            .maxWithOrNull(
-                compareBy<WrappedArtistDeepStat> { it.distinctWeeks }
-                    .thenBy { it.distinctDays }
-                    .thenBy { it.totalMs }
-            )
-
-        val topPair = pairMap.values
-            .maxWithOrNull(compareBy<PairAcc> { it.sessions }.thenBy { it.totalMs })
-            ?.let {
-                WrappedCollabPairStat(
-                    primaryArtist = it.a,
-                    partnerArtist = it.b,
-                    totalMs = it.totalMs,
-                    sessionCount = it.sessions,
-                    trackCount = it.tracks.size
-                )
-            }
-
-        return WrappedArtistUniverse(
-            topArtists = deepList.take(20),
-            collabOverlapDisclosure = overlapDisclosure,
-            sumOfArtistSharesPercent = sumShares,
-            mostConsistentArtist = mostConsistent,
-            topCollabPair = topPair
-        )
-    }
-
-    private fun computeAlbumDeepStats(
-        sessions: List<ListeningSessionEntity>,
-        totalMsAll: Long,
-        allSongsWithRel: List<SongWithRelations>,
-        songsById: Map<Long, SongWithRelations>
-    ): List<WrappedAlbumDeepStat> {
-        val libraryTracksByAlbumKey = HashMap<String, MutableList<Long>>()
-        allSongsWithRel.forEach { rel ->
-            val alb = rel.song.album.trim()
-            if (alb.isNotBlank() && alb != "Unknown Album") {
-                libraryTracksByAlbumKey.getOrPut(alb.lowercase(Locale.US)) { ArrayList() }.add(rel.song.id)
-            }
-        }
-
-        class AlbAcc(val key: String, val name: String, val artist: String, var art: String?) {
-            var totalMs = 0L
-            var attempts = 0
-            var qualified = 0
-            var completed = 0
-            val heardTrackKeys = HashSet<String>()
-            val completedTrackKeys = HashSet<String>()
-            val sessionsChronological = ArrayList<ListeningSessionEntity>()
-        }
-
-        val map = LinkedHashMap<String, AlbAcc>()
-        sessions.forEach { s ->
-            val song = s.songId?.let { songsById[it]?.song }
-            val albName = (song?.album ?: s.albumSnapshot).trim()
-            if (albName.isBlank() || albName == "Unknown Album") return@forEach
-            val key = albName.lowercase(Locale.US)
-            val artist = song?.albumArtist?.takeIf { it.isNotBlank() }
-                ?: song?.artist?.takeIf { it.isNotBlank() }
-                ?: s.artistSnapshot.ifBlank { "Unknown Artist" }
-            val acc = map.getOrPut(key) { AlbAcc(key, albName, artist, song?.artworkPath) }
-            if (acc.art == null && song?.artworkPath != null) acc.art = song.artworkPath
-            acc.totalMs += s.actualListenedMs.coerceAtLeast(0L)
-            acc.attempts++
-            if (AnalyticsTimeUtils.resolvedIsQualifiedPlay(s)) acc.qualified++
-            if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) acc.completed++
-            val tk = s.songId?.toString() ?: s.songTitleSnapshot.lowercase(Locale.US)
-            acc.heardTrackKeys += tk
-            if (s.completionStatus == ListeningSessionEntity.STATUS_COMPLETED) {
-                acc.completedTrackKeys += tk
-            }
-            acc.sessionsChronological += s
-        }
-
-        fun countFrontToBackRuns(acc: AlbAcc, libCount: Int): Int {
-            if (libCount < 3) return 0
-            val ordered = acc.sessionsChronological.sortedBy { it.sessionStart }
-            val neededDistinct = max(3, ceil(libCount * 0.8).toInt())
-            var runs = 0
-            var idx = 0
-            while (idx < ordered.size) {
-                val window = ArrayList<ListeningSessionEntity>()
-                window += ordered[idx]
-                var lastEnd = max(ordered[idx].sessionEnd, ordered[idx].sessionStart + ordered[idx].actualListenedMs)
-                var j = idx + 1
-                while (j < ordered.size) {
-                    val cur = ordered[j]
-                    if (cur.sessionStart - lastEnd <= FRONT_TO_BACK_GAP_MS) {
-                        window += cur
-                        lastEnd = max(cur.sessionEnd, cur.sessionStart + cur.actualListenedMs)
-                        j++
-                    } else break
-                }
-                val qualifiedWindow = window.filter { AnalyticsTimeUtils.resolvedIsQualifiedPlay(it) }
-                val distinctTracks = qualifiedWindow.map { it.songId ?: it.songTitleSnapshot }.toSet()
-                if (distinctTracks.size >= neededDistinct) {
-                    val trackNumbers = qualifiedWindow.mapNotNull { s ->
-                        s.songId?.let { songsById[it]?.song?.trackNumber }?.takeIf { it > 0 }
-                    }
-                    val nonDecreasing = trackNumbers.size < 2 ||
-                        trackNumbers.zipWithNext().all { (a, b) -> a <= b }
-                    if (nonDecreasing) runs++
-                }
-                idx = j
-            }
-            return runs
-        }
-
-        val sorted = map.values.sortedWith(
-            compareByDescending<AlbAcc> { it.totalMs }
-                .thenByDescending { it.qualified }
-                .thenBy { it.name.lowercase(Locale.US) }
-        )
-        val msFreq = HashMap<Long, Int>()
-        sorted.forEach { msFreq[it.totalMs] = (msFreq[it.totalMs] ?: 0) + 1 }
-
-        var rank = 1
-        return sorted.mapIndexed { idx, acc ->
-            if (idx > 0 && acc.totalMs != sorted[idx - 1].totalMs) rank = idx + 1
-            val libCount = max(acc.heardTrackKeys.size, libraryTracksByAlbumKey[acc.key]?.size ?: acc.heardTrackKeys.size)
-            val abandoned = (acc.heardTrackKeys - acc.completedTrackKeys).size
-            WrappedAlbumDeepStat(
-                rank = rank,
-                isTiedRank = (msFreq[acc.totalMs] ?: 0) > 1,
-                albumName = acc.name,
-                albumArtist = acc.artist,
-                artworkPath = acc.art,
-                totalMs = acc.totalMs,
-                timeSharePercent = WrappedMetricsCalculator.safePercent(acc.totalMs.toDouble(), totalMsAll.toDouble()),
-                attempts = acc.attempts,
-                qualifiedPlays = acc.qualified,
-                completedPlays = acc.completed,
-                heardTracksCount = acc.heardTrackKeys.size,
-                libraryTracksCount = libCount,
-                exploredPercent = WrappedMetricsCalculator.safePercent(acc.heardTrackKeys.size.toDouble(), libCount.toDouble()),
-                frontToBackRunCount = countFrontToBackRuns(acc, libCount),
-                abandonedTracksCount = abandoned
-            )
-        }
-    }
-
-    private fun computeGenreUniverse(
-        sessions: List<ListeningSessionEntity>,
-        songsById: Map<Long, SongWithRelations>,
-        genreColorMap: Map<String, Long>,
-        timeZone: TimeZone
-    ): WrappedGenreUniverse {
-        val breakdown = GenreAnalyticsCalculator.computeBreakdown(sessions, songsById, genreColorMap)
-        val deepStats = breakdown.mapIndexed { idx, g ->
-            WrappedGenreDeepStat(
-                rank = idx + 1,
-                name = g.name,
-                colorHex = g.colorHex,
-                totalMs = g.totalMs,
-                percentage = g.percentage,
-                qualifiedPlays = g.playCount,
-                uniqueSongs = g.uniqueSongCount,
-                isUnclassified = g.isUnclassified
-            )
-        }
-        val unclassified = breakdown.firstOrNull { it.isUnclassified }
-        val classified = breakdown.filter { !it.isUnclassified && it.totalMs > 0L }
-        val classifiedTotalMs = classified.sumOf { it.totalMs }.toDouble()
-        val diversityScore = if (classified.size >= 2 && classifiedTotalMs > 0.0) {
-            var entropy = 0.0
-            classified.forEach { g ->
-                val p = g.totalMs.toDouble() / classifiedTotalMs
-                if (p > 0.0) entropy -= p * ln(p)
-            }
-            val normalized = (entropy / ln(classified.size.toDouble())).coerceIn(0.0, 1.0)
-            (normalized * 100.0).toInt()
-        } else 0
-
-        val monthShort = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-        val monthlyLeaders = sessions
-            .groupBy { AnalyticsTimeUtils.resolvedYearMonthKey(it, timeZone) }
-            .entries
-            .sortedBy { it.key }
-            .mapNotNull { (ym, grp) ->
-                val leader = GenreAnalyticsCalculator.computeBreakdown(grp, songsById, genreColorMap)
-                    .firstOrNull { !it.isUnclassified } ?: return@mapNotNull null
-                val parts = ym.split("-")
-                val mo = (parts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12)
-                val yr2 = parts.getOrNull(0)?.takeLast(2)?.padStart(2, '0') ?: "00"
-                WrappedMonthGenreLeader(
-                    monthKey = ym,
-                    monthLabel = "${monthShort[mo - 1]} '$yr2",
-                    genreName = leader.name,
-                    colorHex = leader.colorHex,
-                    sharePercent = leader.percentage,
-                    totalMs = leader.totalMs
-                )
-            }
-
-        return WrappedGenreUniverse(
-            stats = deepStats,
-            unclassifiedMs = unclassified?.totalMs ?: 0L,
-            unclassifiedPercent = unclassified?.percentage ?: 0.0,
-            diversityIndexScore = diversityScore,
-            monthlyLeaders = monthlyLeaders
-        )
     }
 
     private fun computeSkipDeepStats(

@@ -227,7 +227,9 @@ class WrappedReportGenerator(
         val songsRelById = songsWithRel.associateBy { it.song.id }
         val tagsById = tagDao.getAllTagsOnce().associateBy { it.id }
         val songTagsBySong = tagDao.getAllSongTagsOnce().groupBy { it.songId }
-        val genreColorMap = genreDao.getAllGenresOnce().associate { it.normalizedName to it.colorHex }
+        val allGenres = genreDao.getAllGenresOnce()
+        val genreColorMap = allGenres.associate { it.normalizedName to it.colorHex }
+        val genreIdMap = allGenres.associate { it.normalizedName to it.id }
         val firstPlayBySong = listeningDao.getFirstPlayPerSongOnce().associate { it.songId to it.firstPlayedMs }
         val lastPlayBeforeBySong = if (periodStartMs > 0L) {
             listeningDao.getLastPlayBeforePerSong(periodStartMs).associate { it.songId to it.lastPlayedMs }
@@ -444,6 +446,7 @@ class WrappedReportGenerator(
             allSongsWithRel = songsWithRel,
             songsById = songsRelById,
             genreColorMap = genreColorMap,
+            genreIdMap = genreIdMap,
             aliasMap = aliasMap,
             protections = protections,
             firstPlayBySongId = firstPlayBySong,

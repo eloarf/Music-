@@ -51,6 +51,7 @@ import com.example.ui.analytics.wrapped.WrappedDrilldownTarget
 import com.example.ui.analytics.wrapped.WrappedGenresAndShiftsSlide
 import com.example.ui.analytics.wrapped.WrappedHabitsAndModesSlide
 import com.example.ui.analytics.wrapped.WrappedMonthPickerDialog
+import com.example.ui.analytics.wrapped.WrappedMonthlyStorySlide
 import com.example.ui.analytics.wrapped.WrappedOpeningSlide
 import com.example.ui.analytics.wrapped.WrappedPeriodSelectorStrip
 import com.example.ui.analytics.wrapped.WrappedReceiptsAndJournalSlide
@@ -65,7 +66,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun WrappedReportScreen(
     viewModel: AnalyticsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenArtist: (String) -> Unit = {},
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
+    onOpenGenre: (Long) -> Unit = {}
 ) {
     val report by viewModel.wrappedReport.collectAsStateWithLifecycle()
     val isLoading by viewModel.isWrappedLoading.collectAsStateWithLifecycle()
@@ -184,6 +188,9 @@ fun WrappedReportScreen(
                     if (ext.genreUniverse.stats.isNotEmpty() || current.monthlyTopSongs.isNotEmpty()) {
                         add(WrappedChapter.GENRES_AND_SHIFTS)
                     }
+                    if (ext.monthlyTimeline.months.isNotEmpty()) {
+                        add(WrappedChapter.MONTHLY_TIMELINE)
+                    }
                     if (ext.skipDeepStats.explicitSkipCount > 0 ||
                         ext.skipDeepStats.unskippableGems.isNotEmpty() ||
                         ext.skipDeepStats.stopOrInterruptCount > 0
@@ -249,6 +256,10 @@ fun WrappedReportScreen(
                                 onInspect = { drilldownTarget = it }
                             )
                             WrappedChapter.GENRES_AND_SHIFTS -> WrappedGenresAndShiftsSlide(
+                                report = current,
+                                onInspect = { drilldownTarget = it }
+                            )
+                            WrappedChapter.MONTHLY_TIMELINE -> WrappedMonthlyStorySlide(
                                 report = current,
                                 onInspect = { drilldownTarget = it }
                             )
@@ -336,6 +347,9 @@ fun WrappedReportScreen(
         WrappedDrilldownBottomSheet(
             target = target,
             onPlaySong = { sid -> viewModel.playSongById(sid) },
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = onOpenAlbum,
+            onOpenGenre = onOpenGenre,
             onDismiss = { drilldownTarget = null }
         )
     }

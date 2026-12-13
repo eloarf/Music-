@@ -38,6 +38,70 @@ data class WrappedOverviewTotals(
 )
 
 @Immutable
+data class WrappedDailyBucket(
+    val dayKey: String,
+    val totalMs: Long,
+    val attempts: Int,
+    val qualifiedPlays: Int
+)
+
+@Immutable
+data class WrappedMonthlyMiniStat(
+    val monthKey: String,
+    val monthLabel: String,
+    val totalMs: Long,
+    val sharePercent: Double,
+    val qualifiedPlays: Int,
+    val attempts: Int
+)
+
+@Immutable
+data class WrappedEntityMiniTrack(
+    val songId: Long?,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val artworkPath: String?,
+    val totalMs: Long,
+    val qualifiedPlays: Int,
+    val attempts: Int,
+    val timeSharePercent: Double
+)
+
+@Immutable
+data class WrappedEntityMiniAlbum(
+    val albumName: String,
+    val albumArtist: String,
+    val artworkPath: String?,
+    val totalMs: Long,
+    val qualifiedPlays: Int,
+    val tracksHeard: Int
+)
+
+@Immutable
+data class WrappedCollaboratorMini(
+    val artistName: String,
+    val totalMs: Long,
+    val sessionsCount: Int,
+    val tracksCount: Int
+)
+
+@Immutable
+data class WrappedAlbumTrackStat(
+    val songId: Long?,
+    val title: String,
+    val trackNumber: Int,
+    val artworkPath: String?,
+    val totalMs: Long,
+    val attempts: Int,
+    val qualifiedPlays: Int,
+    val completedPlays: Int,
+    val explicitSkips: Int,
+    val avgCompletionPercent: Double,
+    val timeShareOfAlbumPercent: Double
+)
+
+@Immutable
 data class WrappedSongDeepStat(
     val rank: Int,
     val isTiedRank: Boolean = false,
@@ -66,7 +130,15 @@ data class WrappedSongDeepStat(
     val distinctWeeks: Int,
     val distinctMonths: Int,
     val firstPlayedDayKey: String?,
-    val lastPlayedDayKey: String?
+    val lastPlayedDayKey: String?,
+    val qualifiedPlaySharePercent: Double = 0.0,
+    val attemptsSharePercent: Double = 0.0,
+    val skipRatePercent: Double = 0.0,
+    val completionRatePercent: Double = 0.0,
+    val activeDaysSharePercent: Double = 0.0,
+    val longestStreakDays: Int = 0,
+    val dailyHistory: List<WrappedDailyBucket> = emptyList(),
+    val monthlyHistory: List<WrappedMonthlyMiniStat> = emptyList()
 )
 
 @Immutable
@@ -92,7 +164,16 @@ data class WrappedArtistDeepStat(
     val distinctMonths: Int,
     val longestArtistStreakDays: Int,
     val definingTrackTitle: String?,
-    val definingAlbumName: String?
+    val definingAlbumName: String?,
+    val qualifiedPlaySharePercent: Double = 0.0,
+    val attemptsSharePercent: Double = 0.0,
+    val completionRatePercent: Double = 0.0,
+    val uniqueAlbumsCount: Int = 0,
+    val definingTrackSongId: Long? = null,
+    val topSongs: List<WrappedEntityMiniTrack> = emptyList(),
+    val topAlbums: List<WrappedEntityMiniAlbum> = emptyList(),
+    val collaborators: List<WrappedCollaboratorMini> = emptyList(),
+    val monthlyDistribution: List<WrappedMonthlyMiniStat> = emptyList()
 )
 
 @Immutable
@@ -107,10 +188,12 @@ data class WrappedCollabPairStat(
 @Immutable
 data class WrappedArtistUniverse(
     val topArtists: List<WrappedArtistDeepStat> = emptyList(),
+    val artistsByPlays: List<WrappedArtistDeepStat> = emptyList(),
     val collabOverlapDisclosure: String? = null,
     val sumOfArtistSharesPercent: Double = 0.0,
     val mostConsistentArtist: WrappedArtistDeepStat? = null,
-    val topCollabPair: WrappedCollabPairStat? = null
+    val topCollabPair: WrappedCollabPairStat? = null,
+    val totalUniqueArtistsCount: Int = topArtists.size
 )
 
 @Immutable
@@ -129,7 +212,16 @@ data class WrappedAlbumDeepStat(
     val libraryTracksCount: Int,
     val exploredPercent: Double,
     val frontToBackRunCount: Int,
-    val abandonedTracksCount: Int
+    val abandonedTracksCount: Int,
+    val qualifiedPlaySharePercent: Double = 0.0,
+    val completionRatePercent: Double = 0.0,
+    val avgTrackCompletionPercent: Double = 0.0,
+    val distinctDays: Int = 0,
+    val trackStats: List<WrappedAlbumTrackStat> = emptyList(),
+    val mostPlayedTrack: WrappedAlbumTrackStat? = null,
+    val leastPlayedTrack: WrappedAlbumTrackStat? = null,
+    val mostSkippedTrack: WrappedAlbumTrackStat? = null,
+    val monthlyDistribution: List<WrappedMonthlyMiniStat> = emptyList()
 )
 
 @Immutable
@@ -141,7 +233,15 @@ data class WrappedGenreDeepStat(
     val percentage: Double,
     val qualifiedPlays: Int,
     val uniqueSongs: Int,
-    val isUnclassified: Boolean = false
+    val isUnclassified: Boolean = false,
+    val genreId: Long? = null,
+    val attributedQualifiedPlays: Double = qualifiedPlays.toDouble(),
+    val qualifiedPlaySharePercent: Double = 0.0,
+    val uniqueArtistsCount: Int = 0,
+    val completionRatePercent: Double = 0.0,
+    val skipRatePercent: Double = 0.0,
+    val topSongs: List<WrappedEntityMiniTrack> = emptyList(),
+    val monthlyDistribution: List<WrappedMonthlyMiniStat> = emptyList()
 )
 
 @Immutable
@@ -331,17 +431,134 @@ data class WrappedDiscoveryReceipt(
 )
 
 @Immutable
+data class WrappedTopRankingSummaries(
+    val top5SongsTimeSharePercent: Double = 0.0,
+    val top5SongsTotalMs: Long = 0L,
+    val top5SongsCount: Int = 0,
+    val top10SongsTimeSharePercent: Double = 0.0,
+    val top10SongsTotalMs: Long = 0L,
+    val top10SongsCount: Int = 0,
+    val top5ArtistsTimeSharePercent: Double = 0.0,
+    val top5ArtistsCreditedSumPercent: Double = 0.0,
+    val top5ArtistsHasCollabOverlap: Boolean = false,
+    val top5ArtistsDisclosure: String? = null,
+    val top10ArtistsTimeSharePercent: Double = 0.0,
+    val top10ArtistsCreditedSumPercent: Double = 0.0,
+    val top10ArtistsHasCollabOverlap: Boolean = false,
+    val top10ArtistsDisclosure: String? = null,
+    val mostDominantAlbum: WrappedAlbumDeepStat? = null,
+    val mostDominantGenre: WrappedGenreDeepStat? = null,
+    val mostRepeatedSongByPlays: WrappedSongDeepStat? = null,
+    val highestTimeShareSong: WrappedSongDeepStat? = null
+)
+
+@Immutable
+data class WrappedMonthToMonthDelta(
+    val previousMonthKey: String,
+    val previousMonthLabel: String,
+    val hasBaseline: Boolean,
+    val listeningTimeDeltaMs: Long,
+    val listeningTimeDeltaPercent: Double? = null,
+    val playsDelta: Int,
+    val playsDeltaPercent: Double? = null,
+    val uniqueSongsDelta: Int,
+    val uniqueSongsDeltaPercent: Double? = null,
+    val artistDiversityDelta: Int,
+    val artistDiversityDeltaPercent: Double? = null,
+    val skipRateShiftPctPoints: Double = 0.0,
+    val topGenreChanged: Boolean = false,
+    val previousTopGenre: String? = null,
+    val currentTopGenre: String? = null,
+    val topArtistChanged: Boolean = false,
+    val previousTopArtist: String? = null,
+    val currentTopArtist: String? = null,
+    val topSongChanged: Boolean = false,
+    val previousTopSong: String? = null,
+    val currentTopSong: String? = null,
+    val summaryHeadline: String = "",
+    val disclosureNote: String? = null
+)
+
+@Immutable
+data class WrappedMonthlyStoryStat(
+    val monthNumber: Int,
+    val year: Int,
+    val monthKey: String,
+    val monthLabel: String,
+    val fullMonthLabel: String,
+    val totalMs: Long = 0L,
+    val hoursPart: Long = 0L,
+    val minutesPart: Long = 0L,
+    val timeShareOfPeriodPercent: Double = 0.0,
+    val qualifiedPlays: Int = 0,
+    val attempts: Int = 0,
+    val completedPlays: Int = 0,
+    val explicitSkips: Int = 0,
+    val uniqueSongs: Int = 0,
+    val uniqueArtists: Int = 0,
+    val uniqueAlbums: Int = 0,
+    val topSongId: Long? = null,
+    val topSongTitle: String? = null,
+    val topSongArtist: String? = null,
+    val topSongArtworkPath: String? = null,
+    val topSongTotalMs: Long = 0L,
+    val topSongPlays: Int = 0,
+    val topArtistName: String? = null,
+    val topArtistArtworkPath: String? = null,
+    val topArtistTotalMs: Long = 0L,
+    val topArtistSharePercent: Double = 0.0,
+    val topAlbumName: String? = null,
+    val topAlbumArtist: String? = null,
+    val topAlbumArtworkPath: String? = null,
+    val topAlbumTotalMs: Long = 0L,
+    val topGenreName: String? = null,
+    val topGenreColorHex: Long? = null,
+    val topGenreSharePercent: Double = 0.0,
+    val skipRatePercent: Double = 0.0,
+    val completionRatePercent: Double = 0.0,
+    val avgSessionMs: Long = 0L,
+    val mostActiveHour: Int? = null,
+    val mostActiveHourLabel: String? = null,
+    val mostActiveWeekdayIndex: Int? = null,
+    val mostActiveWeekdayLabel: String? = null,
+    val newDiscoveriesCount: Int = 0,
+    val rediscoveredSongsCount: Int = 0,
+    val activeDays: Int = 0,
+    val daysInMonth: Int = 30,
+    val genreBreakdown: List<WrappedGenreDeepStat> = emptyList(),
+    val hourlyMinutes: List<Long> = List(24) { 0L },
+    val dailyMinutes: List<CalendarHeatmapDay> = emptyList(),
+    val hasData: Boolean = false,
+    val isIncompleteMonth: Boolean = false,
+    val incompleteDisclosure: String? = null,
+    val deltaFromPrevious: WrappedMonthToMonthDelta? = null
+)
+
+@Immutable
+data class WrappedMonthlyTimeline(
+    val months: List<WrappedMonthlyStoryStat> = emptyList(),
+    val peakListeningMonthKey: String? = null,
+    val quietestActiveMonthKey: String? = null,
+    val totalDiscoveriesAcrossMonths: Int = 0,
+    val biggestJumpMonthKey: String? = null,
+    val biggestJumpHeadline: String? = null
+)
+
+@Immutable
 data class WrappedExtendedReport(
     val overview: WrappedOverviewTotals = WrappedOverviewTotals(),
     val songsByTime: List<WrappedSongDeepStat> = emptyList(),
     val songsByPlays: List<WrappedSongDeepStat> = emptyList(),
     val artistUniverse: WrappedArtistUniverse = WrappedArtistUniverse(),
     val topAlbums: List<WrappedAlbumDeepStat> = emptyList(),
+    val albumsByPlays: List<WrappedAlbumDeepStat> = emptyList(),
     val genreUniverse: WrappedGenreUniverse = WrappedGenreUniverse(),
     val skipDeepStats: WrappedSkipDeepStats = WrappedSkipDeepStats(),
     val timeAndContext: WrappedTimeAndContextStats = WrappedTimeAndContextStats(),
     val behaviorAndModes: WrappedBehaviorAndModesStats = WrappedBehaviorAndModesStats(),
     val comparisons: List<WrappedComparisonSummary> = emptyList(),
     val discoveryDeepStats: WrappedDiscoveryDeepStats = WrappedDiscoveryDeepStats(),
-    val receipts: List<WrappedDiscoveryReceipt> = emptyList()
+    val receipts: List<WrappedDiscoveryReceipt> = emptyList(),
+    val topRankingSummaries: WrappedTopRankingSummaries = WrappedTopRankingSummaries(),
+    val monthlyTimeline: WrappedMonthlyTimeline = WrappedMonthlyTimeline()
 )

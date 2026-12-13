@@ -233,6 +233,63 @@ fun WrappedTotalsAndEnduranceSlide(report: WrappedReport) {
                     )
                 }
             }
+
+            val summaries = report.extended.topRankingSummaries
+            if (summaries.top5SongsCount > 0 || summaries.mostDominantAlbum != null || summaries.mostDominantGenre != null) {
+                ThemedCard(containerColor = tokens.surfaceVariant, modifier = Modifier.testTag("wrapped_top_ranking_summaries_card")) {
+                    Text("Concentration & Dominant Leaders", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (summaries.top5SongsCount > 0) {
+                        Text(
+                            "Top ${summaries.top5SongsCount} songs: ${String.format(Locale.US, "%.1f", summaries.top5SongsTimeSharePercent)}% of listening time (${FormatUtils.formatListeningTime(summaries.top5SongsTotalMs)})",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (summaries.top10SongsCount > 5) {
+                        Text(
+                            "Top ${summaries.top10SongsCount} songs: ${String.format(Locale.US, "%.1f", summaries.top10SongsTimeSharePercent)}% (${FormatUtils.formatListeningTime(summaries.top10SongsTotalMs)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    if (report.extended.artistUniverse.topArtists.isNotEmpty()) {
+                        Text(
+                            "Top 5 artists: ${String.format(Locale.US, "%.1f", summaries.top5ArtistsTimeSharePercent)}% of session time · Top 10 artists: ${String.format(Locale.US, "%.1f", summaries.top10ArtistsTimeSharePercent)}%",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        summaries.top5ArtistsDisclosure?.let { note ->
+                            Text(note, style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
+                        }
+                    }
+                    summaries.mostDominantAlbum?.let { alb ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Dominant Album: ${alb.albumName} (${String.format(Locale.US, "%.1f", alb.timeSharePercent)}% time · ${String.format(Locale.US, "%.1f", alb.qualifiedPlaySharePercent)}% plays)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    summaries.mostDominantGenre?.let { gen ->
+                        Text(
+                            "Dominant Genre: ${gen.name} (${String.format(Locale.US, "%.1f", gen.percentage)}% time)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    summaries.mostRepeatedSongByPlays?.let { rep ->
+                        Text(
+                            "Most Repeated Song: ${rep.title} (${rep.qualifiedPlays} plays · ${String.format(Locale.US, "%.1f", rep.qualifiedPlaySharePercent)}% play share)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    summaries.highestTimeShareSong?.let { high ->
+                        Text(
+                            "Highest Time Share Song: ${high.title} (${String.format(Locale.US, "%.1f", high.timeSharePercent)}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -282,15 +339,15 @@ fun WrappedTopSongSpotlightSlide(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatMiniTile("Qualified", "${hero.qualifiedPlays}x", Modifier.weight(1f))
-                StatMiniTile("Completed", "${hero.completedPlays}x", Modifier.weight(1f))
+                StatMiniTile("Qualified", "${hero.qualifiedPlays}x (${String.format(Locale.US, "%.1f", hero.qualifiedPlaySharePercent)}%)", Modifier.weight(1f))
+                StatMiniTile("Attempts", "${hero.attempts}x (${String.format(Locale.US, "%.1f", hero.attemptsSharePercent)}%)", Modifier.weight(1f))
                 StatMiniTile("Avg Comp", "${String.format(Locale.US, "%.0f", hero.avgCompletionPercent)}%", Modifier.weight(1f))
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatMiniTile("Skip Rate", "${String.format(Locale.US, "%.1f", hero.skipRatePercent)}%", Modifier.weight(1f))
                 StatMiniTile("Peak Day", if (hero.maxPlaysSingleDay > 0) "${hero.maxPlaysSingleDay}x" else "—", Modifier.weight(1f))
-                StatMiniTile("Peak Hour", if (hero.maxPlaysSingleHour > 0) "${hero.maxPlaysSingleHour}x" else "—", Modifier.weight(1f))
-                StatMiniTile("Active Days", "${hero.distinctDays}d", Modifier.weight(1f))
+                StatMiniTile("Streak", if (hero.longestStreakDays > 0) "${hero.longestStreakDays}d" else "${hero.distinctDays}d act", Modifier.weight(1f))
             }
 
             obsession?.let { obs ->
@@ -353,6 +410,14 @@ fun WrappedTopSongsRankingSlide(
                     )
                 }
             }
+            val topSummaries = report.extended.topRankingSummaries
+            if (topSummaries.top5SongsCount > 0) {
+                Text(
+                    text = "Top 5 share: ${String.format(Locale.US, "%.1f", topSummaries.top5SongsTimeSharePercent)}% · Top 10 share: ${String.format(Locale.US, "%.1f", topSummaries.top10SongsTimeSharePercent)}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.primary
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Column(
                 modifier = Modifier
@@ -386,7 +451,11 @@ fun WrappedTopSongsRankingSlide(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${song.artist} · ${FormatUtils.formatListeningTime(song.totalMs)} · ${song.qualifiedPlays}x (${String.format(Locale.US, "%.1f", song.timeSharePercent)}%)",
+                                if (sortByPlays) {
+                                    "${song.artist} · ${song.qualifiedPlays}x (${String.format(Locale.US, "%.1f", song.qualifiedPlaySharePercent)}% plays) · ${FormatUtils.formatListeningTime(song.totalMs)}"
+                                } else {
+                                    "${song.artist} · ${FormatUtils.formatListeningTime(song.totalMs)} (${String.format(Locale.US, "%.1f", song.timeSharePercent)}%) · ${song.qualifiedPlays}x"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.mutedText,
                                 maxLines = 1,
