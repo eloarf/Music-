@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -117,6 +118,7 @@ import com.example.data.model.RepeatModePref
 import com.example.data.model.Song
 import com.example.playback.PlaybackProgress
 import com.example.playback.PlaybackUiState
+import com.example.playback.SmartShuffleMode
 import com.example.themes.NowPlayingStyle
 import com.example.themes.PlaybackControlStyle
 import com.example.ui.components.AddGenresDialog
@@ -124,6 +126,8 @@ import com.example.ui.components.AddSongsToQueueDialog
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.DragReorderHandle
 import com.example.ui.components.PlaylistPickerDialog
+import com.example.ui.components.SmartShuffleModeChip
+import com.example.ui.components.SmartShuffleModeSheet
 import com.example.ui.components.TagPickerDialog
 import com.example.ui.components.rememberReorderableLazyListState
 import com.example.ui.components.reorderableItemModifier
@@ -174,7 +178,8 @@ fun NowPlayingScreen(
     onLoadSavedQueue: (SavedQueueEntity) -> Unit = {},
     onAppendSavedQueue: (SavedQueueEntity) -> Unit = {},
     onDeleteSavedQueue: (Long) -> Unit = {},
-    onOpenEqualizer: () -> Unit = {}
+    onOpenEqualizer: () -> Unit = {},
+    onSetSmartShuffleMode: (SmartShuffleMode) -> Unit = {}
 ) {
     val baseTokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
@@ -239,6 +244,7 @@ fun NowPlayingScreen(
     var showGenreDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showStyleDialog by remember { mutableStateOf(false) }
+    var showSmartShuffleSheet by remember { mutableStateOf(false) }
 
     val defaultBgBrush = remember(baseTokens.primary, baseTokens.background) {
         Brush.verticalGradient(
@@ -502,37 +508,76 @@ fun NowPlayingScreen(
                 }
             }
 
-            // 5-Star Rating Strip
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
+            // 10-Point Rating Bar
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                (1..5).forEach { star ->
-                    val filled = star <= song.rating
-                    IconButton(
-                        onClick = {
-                            val next = if (song.rating == star) 0 else star
-                            onSetRating(song.id, next)
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("now_playing_star_$star")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = if (filled) Icons.Default.Star else Icons.Default.StarBorder,
-                            contentDescription = "Rate $star star",
-                            tint = if (filled) tokens.accent else tokens.mutedText,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = if (song.rating > 0) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = null,
+                            tint = if (song.rating > 0) tokens.accent else tokens.mutedText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (song.rating > 0) "Rated ${song.rating}/10" else "Rate track (1–10)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (song.rating > 0) tokens.accent else tokens.mutedText
                         )
                     }
+                    if (song.rating > 0) {
+                        TextButton(
+                            onClick = { onSetRating(song.id, 0) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Clear", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
-                if (song.rating > 0) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${song.rating}/5",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.accent
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    (1..10).forEach { score ->
+                        val active = score <= song.rating
+                        val isExact = score == song.rating
+                        Surface(
+                            shape = tokens.pillShape,
+                            color = when {
+                                isExact -> tokens.accent
+                                active -> tokens.accent.copy(alpha = 0.72f)
+                                else -> tokens.surfaceVariant.copy(alpha = 0.75f)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(tokens.pillShape)
+                                .clickable {
+                                    val next = if (song.rating == score) 0 else score
+                                    onSetRating(song.id, next)
+                                }
+                                .testTag("now_playing_rating_$score")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$score",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) tokens.onPrimary else tokens.mutedText
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -781,17 +826,30 @@ fun NowPlayingScreen(
                     ) {
                         Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = playbackState.sleepTimerRemainingMs?.let {
-                                FormatUtils.formatDuration(it)
-                            } ?: "Timer",
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                            Text(
+                                text = playbackState.sleepTimerRemainingMs?.let {
+                                    FormatUtils.formatDuration(it)
+                                } ?: "Timer",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SmartShuffleModeChip(
+                        mode = playbackState.smartShuffleMode,
+                        onClick = { showSmartShuffleSheet = true },
+                        modifier = Modifier.testTag("now_playing_smart_shuffle_chip")
+                    )
                 }
             }
         }
-            }
         }
 
         val dialogTokens = tokens
@@ -836,7 +894,7 @@ fun NowPlayingScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (playbackState.shuffleEnabled) {
-                                "Playback Queue · Shuffled (${playbackState.queue.size})"
+                                "Playback Queue · ${playbackState.smartShuffleMode.label} (${playbackState.queue.size})"
                             } else {
                                 "Playback Queue (${playbackState.queue.size})"
                             },
@@ -851,6 +909,16 @@ fun NowPlayingScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { showSmartShuffleSheet = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = tokens.pillShape,
+                            modifier = Modifier.testTag("queue_smart_shuffle_mode_btn")
+                        ) {
+                            Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(playbackState.smartShuffleMode.label.substringBefore(' '))
+                        }
                         if (playbackState.queue.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = {
@@ -1253,6 +1321,14 @@ fun NowPlayingScreen(
             confirmButton = {
                 TextButton(onClick = { showStyleDialog = false }) { Text("Close") }
             }
+        )
+    }
+
+    if (showSmartShuffleSheet) {
+        SmartShuffleModeSheet(
+            currentMode = playbackState.smartShuffleMode,
+            onSelectMode = { mode -> onSetSmartShuffleMode(mode) },
+            onDismiss = { showSmartShuffleSheet = false }
         )
     }
     }

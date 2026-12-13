@@ -520,7 +520,7 @@ private fun JournalEntryCard(
                         ) {
                             Icon(Icons.Default.Star, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(12.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("${entry.rating}/5", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
+                            Text("${entry.rating}/10", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
                         }
                     }
                 }

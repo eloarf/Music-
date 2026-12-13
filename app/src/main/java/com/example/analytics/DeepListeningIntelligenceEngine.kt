@@ -1126,7 +1126,7 @@ object DeepListeningIntelligenceEngine {
         val discoveredWithLibraryIds = discoveredTracksInWindow.mapNotNull { it.songId }.distinct()
         val favConverted = discoveredWithLibraryIds.count { id ->
             val song = songsById[id]?.song
-            song != null && (song.isFavorite || song.rating >= 4)
+            song != null && (song.isFavorite || song.rating >= 8)
         }
         val favPct = WrappedMetricsCalculator.safePercent(
             favConverted.toDouble(),

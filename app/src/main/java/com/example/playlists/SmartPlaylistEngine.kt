@@ -27,7 +27,8 @@ data class SmartPlaylistRuleSet(
     val minPlayCount: Int = 0,
     val unplayedOnly: Boolean = false,
     val recentlyPlayedDays: Int? = null,
-    val recentlyAddedDays: Int? = null
+    val recentlyAddedDays: Int? = null,
+    val ratingScale: Int = 10
 )
 
 data class SongPlayStats(
@@ -43,6 +44,12 @@ object SmartPlaylistEngine {
     fun decode(raw: String?): SmartPlaylistRuleSet? {
         if (raw.isNullOrBlank()) return null
         return runCatching { json.decodeFromString<SmartPlaylistRuleSet>(raw) }.getOrNull()
+    }
+
+    fun rescaleLegacyRuleSetIfNeeded(ruleSet: SmartPlaylistRuleSet, fromFivePointScale: Boolean): SmartPlaylistRuleSet {
+        if (!fromFivePointScale) return ruleSet
+        val scaledMin = if (ruleSet.minRating in 1..5) ruleSet.minRating * 2 else ruleSet.minRating.coerceIn(0, 10)
+        return ruleSet.copy(minRating = scaledMin, ratingScale = 10)
     }
 
     fun buildPlayStatsMap(sessions: List<ListeningSessionEntity>): Map<Long, SongPlayStats> {
@@ -138,7 +145,7 @@ object SmartPlaylistEngine {
         if (ruleSet.includeGenres.isNotEmpty()) parts += "Genres: ${ruleSet.includeGenres.joinToString(", ")}"
         if (ruleSet.includeTags.isNotEmpty()) parts += ruleSet.includeTags.joinToString(" ") { "#$it" }
         if (ruleSet.favoritesOnly) parts += "Favorites"
-        if (ruleSet.minRating > 0) parts += "${ruleSet.minRating}★+"
+        if (ruleSet.minRating > 0) parts += "${ruleSet.minRating}/10+"
         if (ruleSet.minPlayCount > 0) parts += "${ruleSet.minPlayCount}+ plays"
         if (ruleSet.unplayedOnly) parts += "Unplayed"
         ruleSet.recentlyPlayedDays?.let { parts += "Played ≤${it}d" }

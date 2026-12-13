@@ -1,17 +1,24 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
@@ -35,6 +44,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -408,11 +420,29 @@ fun PersistentMiniPlayer(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSkipPrevious: (() -> Unit)? = null,
+    onToggleFavorite: ((Long) -> Unit)? = null
 ) {
     val song = playbackState.currentSong ?: return
     val tokens = LocalPersonalThemeTokens.current
     val miniStyle = tokens.componentStyle.miniPlayerStyle
+    val dragOffsetX = remember { Animatable(0f) }
+    val animScope = rememberCoroutineScope()
+    val draggableState = rememberDraggableState { delta ->
+        animScope.launch {
+            dragOffsetX.snapTo((dragOffsetX.value + delta).coerceIn(-120f, 120f))
+        }
+    }
+    val playIconScale by animateFloatAsState(
+        targetValue = if (playbackState.isPlaying) 1.06f else 1.0f,
+        animationSpec = if (tokens.motionConfig.reducedMotion) {
+            tween(1)
+        } else {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+        },
+        label = "mini_play_scale"
+    )
 
     val containerShape: Shape = when (miniStyle) {
         com.example.themes.MiniPlayerStyle.GLOW_PILL -> androidx.compose.foundation.shape.RoundedCornerShape(32.dp)
@@ -438,6 +468,28 @@ fun PersistentMiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
+            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                onDragStopped = {
+                    val currentOffset = dragOffsetX.value
+                    when {
+                        currentOffset <= -72f -> onSkipNext()
+                        currentOffset >= 72f -> onSkipPrevious?.invoke()
+                    }
+                    animScope.launch {
+                        dragOffsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = if (tokens.motionConfig.reducedMotion) {
+                                tween(1)
+                            } else {
+                                spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                            }
+                        )
+                    }
+                }
+            )
     ) {
         if (miniStyle == com.example.themes.MiniPlayerStyle.BRUTAL_BAR) {
             Box(
@@ -504,9 +556,26 @@ fun PersistentMiniPlayer(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (onToggleFavorite != null) {
+                        IconButton(
+                            onClick = { onToggleFavorite(song.id) },
+                            modifier = Modifier.testTag("mini_player_favorite")
+                        ) {
+                            Icon(
+                                imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = if (song.isFavorite) "Remove favorite" else "Favorite track",
+                                tint = if (song.isFavorite) tokens.accent else tokens.mutedText
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onTogglePlayPause,
-                        modifier = Modifier.testTag("mini_player_play_pause")
+                        modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = playIconScale
+                                scaleY = playIconScale
+                            }
+                            .testTag("mini_player_play_pause")
                     ) {
                         Icon(
                             imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,

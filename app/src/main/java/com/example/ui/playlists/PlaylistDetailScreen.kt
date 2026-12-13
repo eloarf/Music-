@@ -197,46 +197,57 @@ fun PlaylistDetailScreen(
         }
 
         if (songs.isNotEmpty()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = tokens.screenPadding, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Button(
-                    onClick = {
-                        if (pl != null) {
-                            onPlayPlaylist(songs, 0, pl.id, pl.name)
-                        } else {
-                            onPlaySongs(songs, 0, "PLAYLIST:Playlist")
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = tokens.pillShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = tokens.primary,
-                        contentColor = tokens.onPrimary
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Play All")
+                    Button(
+                        onClick = {
+                            if (pl != null) {
+                                onPlayPlaylist(songs, 0, pl.id, pl.name)
+                            } else {
+                                onPlaySongs(songs, 0, "PLAYLIST:Playlist")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = tokens.pillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        )
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Play All")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            when {
+                                pl != null && onShufflePlaylist != null -> onShufflePlaylist(songs, pl.id, pl.name)
+                                pl != null -> onPlayPlaylist(songs.shuffled(), 0, pl.id, pl.name)
+                                else -> onPlaySongs(songs.shuffled(), 0, "PLAYLIST:Playlist")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = tokens.pillShape
+                    ) {
+                        Icon(Icons.Default.Shuffle, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Shuffle")
+                    }
                 }
-                OutlinedButton(
-                    onClick = {
-                        when {
-                            pl != null && onShufflePlaylist != null -> onShufflePlaylist(songs, pl.id, pl.name)
-                            pl != null -> onPlayPlaylist(songs.shuffled(), 0, pl.id, pl.name)
-                            else -> onPlaySongs(songs.shuffled(), 0, "PLAYLIST:Playlist")
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = tokens.pillShape
-                ) {
-                    Icon(Icons.Default.Shuffle, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Shuffle")
-                }
+                Text(
+                    text = "Shuffle mode: ${playbackState.smartShuffleMode.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText,
+                    modifier = Modifier.align(Alignment.End)
+                )
             }
         }
 

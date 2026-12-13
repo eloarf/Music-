@@ -48,12 +48,12 @@ import com.example.ui.theme.LocalPersonalThemeTokens
 private enum class DiscoveryCategory(val label: String, val description: String) {
     REDISCOVER("Rediscover", "Tracks you enjoyed before that haven't played recently"),
     WEEKLY("Most Played This Week", "Your heaviest rotation over the last 7 days"),
-    FORGOTTEN_FAVES("Forgotten Favorites", "Favorite or 4–5★ tracks waiting to return"),
+    FORGOTTEN_FAVES("Forgotten Favorites", "Favorite or 8–10/10 tracks waiting to return"),
     NEVER_PLAYED("Never Played", "Tracks in your local library with zero plays yet"),
     MISSING_GENRE("Missing Genre", "Songs with zero genres assigned yet"),
     MISSING_LYRICS("Missing Lyrics", "Tracks without local .lrc or embedded lyrics saved"),
     MISSING_ART("Missing Art", "Tracks with no embedded or album artwork cached"),
-    UNRATED("Unrated", "Tracks you haven't rated from 1–5★ yet")
+    UNRATED("Unrated", "Tracks you haven't rated on the 1–10 scale yet")
 }
 
 @Composable

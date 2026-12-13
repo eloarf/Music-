@@ -65,7 +65,7 @@ import com.example.genres.GenreNormalizer
         JournalEntryEntity::class,
         SavedQueueEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -719,6 +719,47 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructively upgrade 0..5 star ratings to 0..10 point ratings (preserving 0 = unrated)
+                db.execSQL(
+                    "UPDATE `songs` SET `rating` = CASE WHEN `rating` BETWEEN 1 AND 5 THEN `rating` * 2 WHEN `rating` > 10 THEN 10 WHEN `rating` < 0 THEN 0 ELSE `rating` END"
+                )
+                db.execSQL(
+                    "UPDATE `journal_entries` SET `rating` = CASE WHEN `rating` BETWEEN 1 AND 5 THEN `rating` * 2 WHEN `rating` > 10 THEN 10 WHEN `rating` < 0 THEN 0 ELSE `rating` END"
+                )
+                // Rescale any saved SMART_RULES minRating created under the 5-star scale
+                val playlistUpdates = mutableListOf<Pair<Long, String>>()
+                db.query(
+                    "SELECT `id`, `smartRulesJson` FROM `playlists` WHERE `playlistType` = 'SMART_RULES' AND `smartRulesJson` IS NOT NULL"
+                ).use { cursor ->
+                    val idIdx = cursor.getColumnIndex("id")
+                    val jsonIdx = cursor.getColumnIndex("smartRulesJson")
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || jsonIdx < 0) continue
+                        val id = cursor.getLong(idIdx)
+                        val raw = cursor.getString(jsonIdx) ?: continue
+                        if (!raw.contains("\"ratingScale\"")) {
+                            val decoded = com.example.playlists.SmartPlaylistEngine.decode(raw)
+                            if (decoded != null) {
+                                val rescaled = com.example.playlists.SmartPlaylistEngine.rescaleLegacyRuleSetIfNeeded(
+                                    decoded,
+                                    fromFivePointScale = true
+                                )
+                                playlistUpdates += id to com.example.playlists.SmartPlaylistEngine.encode(rescaled)
+                            }
+                        }
+                    }
+                }
+                playlistUpdates.forEach { (id, updatedJson) ->
+                    db.execSQL(
+                        "UPDATE `playlists` SET `smartRulesJson` = ? WHERE `id` = ?",
+                        arrayOf<Any>(updatedJson, id)
+                    )
+                }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> by lazy {
             arrayOf(
                 MIGRATION_1_2,
@@ -728,7 +769,8 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_5_6,
                 MIGRATION_6_7,
                 MIGRATION_7_8,
-                MIGRATION_8_9
+                MIGRATION_8_9,
+                MIGRATION_9_10
             )
         }
 

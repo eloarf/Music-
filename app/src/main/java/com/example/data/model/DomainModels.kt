@@ -8,10 +8,13 @@ import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.SongEntity
 import com.example.data.database.entity.TagEntity
+import com.example.playback.SmartShuffleMode
 import com.example.themes.NowPlayingStyle
 import kotlinx.serialization.Serializable
 
 object HomeSections {
+    const val CONTEXTUAL_SUGGESTIONS = "contextual_suggestions"
+    const val MOOD_MIXES = "mood_mixes"
     const val CONTINUE_LISTENING = "continue_listening"
     const val MOST_LISTENED_PLAYLISTS = "most_listened_playlists"
     const val RECENTLY_PLAYED = "recently_played"
@@ -26,6 +29,8 @@ object HomeSections {
 
     val DEFAULT_ORDER: List<String> = listOf(
         CONTINUE_LISTENING,
+        CONTEXTUAL_SUGGESTIONS,
+        MOOD_MIXES,
         MOST_LISTENED_PLAYLISTS,
         RECENTLY_PLAYED,
         FAVORITES,
@@ -39,6 +44,8 @@ object HomeSections {
     )
 
     fun labelFor(id: String): String = when (id) {
+        CONTEXTUAL_SUGGESTIONS -> "For Right Now"
+        MOOD_MIXES -> "Mood Mixes"
         CONTINUE_LISTENING -> "Continue Listening"
         MOST_LISTENED_PLAYLISTS -> "Most-Listened Playlists"
         RECENTLY_PLAYED -> "Recently Played"
@@ -225,7 +232,8 @@ data class UserSettings(
     val eqBandLevelsMb: List<Int> = emptyList(),
     val bassBoostStrength: Int = 0,
     val loudnessGainMb: Int = 0,
-    val sleepTimerFadeOutEnabled: Boolean = true
+    val sleepTimerFadeOutEnabled: Boolean = true,
+    val smartShuffleMode: SmartShuffleMode = SmartShuffleMode.BALANCED
 )
 
 @Immutable

@@ -494,7 +494,9 @@ private fun PersonalMusicRoot(
                             progressFlow = appContainer.playbackController.progressFlow,
                             onOpenNowPlaying = { navController.navigate(NowPlayingRoute) },
                             onTogglePlayPause = { appContainer.playbackController.togglePlayPause() },
-                            onSkipNext = { appContainer.playbackController.skipNext() }
+                            onSkipNext = { appContainer.playbackController.skipNext() },
+                            onSkipPrevious = { appContainer.playbackController.skipPrevious() },
+                            onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) }
                         )
                     }
                     if (isTopLevelScreen) {
@@ -820,6 +822,16 @@ private fun PersonalMusicRoot(
                 composable<PlaylistsRoute> {
                     PlaylistsScreen(
                         viewModel = playlistsViewModel,
+                        smartShuffleMode = playbackState.smartShuffleMode,
+                        onSetSmartShuffleMode = { mode ->
+                            appContainer.playbackController.setSmartShuffleMode(mode)
+                        },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
+                        },
                         onOpenPlaylist = { playlistId ->
                             navController.navigate(PlaylistDetailRoute(playlistId))
                         }
@@ -1065,6 +1077,9 @@ private fun PersonalMusicRoot(
                         },
                         onOpenEqualizer = {
                             navController.navigate(EqualizerRoute) { launchSingleTop = true }
+                        },
+                        onSetSmartShuffleMode = { mode ->
+                            appContainer.playbackController.setSmartShuffleMode(mode)
                         }
                     )
                 }

@@ -2,6 +2,7 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
@@ -12,8 +13,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.example.analytics.ListeningSessionTracker
+import com.example.data.database.dao.ListeningDao
 import com.example.data.database.entity.ListeningSessionEntity
 import com.example.data.database.entity.PlaybackBehaviorEventEntity
 import com.example.data.model.PlaybackResumeSnapshot
@@ -67,6 +70,7 @@ data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
+    val smartShuffleMode: SmartShuffleMode = SmartShuffleMode.BALANCED,
     val repeatMode: RepeatModePref = RepeatModePref.OFF,
     val playbackSpeed: Float = 1.0f,
     val sleepTimerRemainingMs: Long? = null,
@@ -79,7 +83,8 @@ class PlaybackController(
     private val context: Context,
     private val musicRepository: MusicRepository,
     private val settingsRepository: SettingsRepository,
-    private val sessionTracker: ListeningSessionTracker
+    private val sessionTracker: ListeningSessionTracker,
+    private val listeningDao: ListeningDao? = null
 ) {
     private data class QueueEntry(
         val song: Song,
@@ -173,10 +178,21 @@ class PlaybackController(
     private var activeEntries: MutableList<QueueEntry> = mutableListOf()
     private var currentSourceContext: PlaybackSourceContext = PlaybackSourceContext()
     @Volatile private var suppressSettingsMirrorUntilElapsed: Long = 0L
+    @Volatile private var cachedSessions: List<ListeningSessionEntity> = emptyList()
 
     init {
         connectController()
         observeSettings()
+        observeRecentSessions()
+    }
+
+    private fun observeRecentSessions() {
+        val dao = listeningDao ?: return
+        scope.launch(Dispatchers.IO) {
+            dao.observeRecentSessions(1500).collect { sessions ->
+                cachedSessions = sessions
+            }
+        }
     }
 
     private fun repeatPrefToPlayerMode(pref: RepeatModePref): Int = when (pref) {
@@ -218,6 +234,7 @@ class PlaybackController(
                 _uiState.update {
                     it.copy(
                         shuffleEnabled = settings.shuffleEnabled,
+                        smartShuffleMode = settings.smartShuffleMode,
                         repeatMode = settings.repeatMode,
                         playbackSpeed = settings.playbackSpeed,
                         orderedQueueIndices = ordered
@@ -258,6 +275,7 @@ class PlaybackController(
                             repeatMode = repeatPrefToSessionString(settings.repeatMode),
                             playbackSpeed = settings.playbackSpeed
                         )
+                        _uiState.update { it.copy(smartShuffleMode = settings.smartShuffleMode) }
                         syncStateFromController(controller)
                     }
                     syncStateFromController(controller)
@@ -468,37 +486,93 @@ class PlaybackController(
     fun playShuffled(
         songs: List<Song>,
         source: String = "LIBRARY",
-        sourceContext: PlaybackSourceContext? = null
+        sourceContext: PlaybackSourceContext? = null,
+        modeOverride: SmartShuffleMode? = null
     ) {
         val playable = songs.filter { it.isAvailable }
         if (playable.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "No available audio files in this selection.") }
             return
         }
+        val activeMode = modeOverride ?: _uiState.value.smartShuffleMode
+        if (modeOverride != null) {
+            scope.launch {
+                settingsRepository.updateSettings { it.copy(smartShuffleMode = modeOverride) }
+            }
+        }
         suppressSettingsMirrorUntilElapsed = SystemClock.elapsedRealtime() + 800L
         val resolvedCtx = sourceContext ?: PlaybackSourceContext.fromLegacyLabel(source)
+        val smartIndices = SmartShuffleEngine.buildSmartIndexOrder(
+            songs = playable,
+            mode = activeMode,
+            seedIndex = null,
+            anchorSeedFirst = false,
+            sessions = cachedSessions
+        )
+        val startIdx = smartIndices.firstOrNull()?.takeIf { it in playable.indices } ?: 0
+
         sessionTracker.updatePlaybackMode(shuffleEnabled = true)
         sessionTracker.recordBehaviorEvent(
             eventType = PlaybackBehaviorEventEntity.EVENT_SHUFFLE_TOGGLE,
             songId = null,
             sourceType = resolvedCtx.sourceType,
-            detail = "COLLECTION_SHUFFLE_ON"
+            detail = "SMART_SHUFFLE_${activeMode.name}"
         )
         mediaController?.let { controller ->
             if (!controller.shuffleModeEnabled) {
                 controller.shuffleModeEnabled = true
             }
         }
-        _uiState.update { it.copy(shuffleEnabled = true) }
+        _uiState.update { it.copy(shuffleEnabled = true, smartShuffleMode = activeMode) }
         scope.launch {
             settingsRepository.updateSettings { it.copy(shuffleEnabled = true) }
         }
-        val randomStartIdx = (playable.indices).random()
         playSongs(
             songs = playable,
-            startIndex = randomStartIdx,
+            startIndex = startIdx,
             source = resolvedCtx.displayLabel,
             sourceContext = resolvedCtx
+        )
+        dispatchCustomShuffleOrder(smartIndices, enableShuffle = true)
+    }
+
+    fun setSmartShuffleMode(mode: SmartShuffleMode, applyToCurrentQueueIfShuffled: Boolean = true) {
+        suppressSettingsMirrorUntilElapsed = SystemClock.elapsedRealtime() + 800L
+        _uiState.update { it.copy(smartShuffleMode = mode) }
+        sessionTracker.recordBehaviorEvent(
+            eventType = PlaybackBehaviorEventEntity.EVENT_SHUFFLE_TOGGLE,
+            songId = _uiState.value.currentSong?.id,
+            sourceType = currentSourceContext.sourceType,
+            detail = "SMART_MODE_${mode.name}"
+        )
+        scope.launch {
+            settingsRepository.updateSettings { it.copy(smartShuffleMode = mode) }
+        }
+        if (applyToCurrentQueueIfShuffled && _uiState.value.shuffleEnabled && activeEntries.size > 1) {
+            val currentIdx = mediaController?.currentMediaItemIndex?.takeIf { it in activeEntries.indices }
+                ?: _uiState.value.currentIndex.takeIf { it in activeEntries.indices }
+                ?: 0
+            val smartIndices = SmartShuffleEngine.buildSmartIndexOrder(
+                songs = activeEntries.map { it.song },
+                mode = mode,
+                seedIndex = currentIdx,
+                anchorSeedFirst = true,
+                sessions = cachedSessions
+            )
+            dispatchCustomShuffleOrder(smartIndices, enableShuffle = true)
+        }
+    }
+
+    private fun dispatchCustomShuffleOrder(indices: IntArray, enableShuffle: Boolean) {
+        val controller = mediaController ?: return
+        if (indices.isEmpty() || indices.size != controller.mediaItemCount) return
+        val args = Bundle().apply {
+            putIntArray(MusicPlaybackService.EXTRA_SHUFFLE_INDICES, indices)
+            putBoolean(MusicPlaybackService.EXTRA_ENABLE_SHUFFLE, enableShuffle)
+        }
+        controller.sendCustomCommand(
+            SessionCommand(MusicPlaybackService.CUSTOM_COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY),
+            args
         )
     }
 
@@ -904,8 +978,22 @@ class PlaybackController(
     fun toggleShuffle() {
         suppressSettingsMirrorUntilElapsed = SystemClock.elapsedRealtime() + 800L
         val nextShuffle = !_uiState.value.shuffleEnabled
+        val mode = _uiState.value.smartShuffleMode
         val controller = mediaController
-        if (controller != null) {
+        if (nextShuffle && activeEntries.size > 1) {
+            val currentIdx = controller?.currentMediaItemIndex?.takeIf { it in activeEntries.indices }
+                ?: _uiState.value.currentIndex.takeIf { it in activeEntries.indices }
+                ?: 0
+            val smartIndices = SmartShuffleEngine.buildSmartIndexOrder(
+                songs = activeEntries.map { it.song },
+                mode = mode,
+                seedIndex = currentIdx,
+                anchorSeedFirst = true,
+                sessions = cachedSessions
+            )
+            dispatchCustomShuffleOrder(smartIndices, enableShuffle = true)
+            controller?.shuffleModeEnabled = true
+        } else if (controller != null) {
             controller.shuffleModeEnabled = nextShuffle
         }
         sessionTracker.updatePlaybackMode(shuffleEnabled = nextShuffle)
@@ -913,7 +1001,7 @@ class PlaybackController(
             eventType = PlaybackBehaviorEventEntity.EVENT_SHUFFLE_TOGGLE,
             songId = _uiState.value.currentSong?.id,
             sourceType = currentSourceContext.sourceType,
-            detail = if (nextShuffle) "ON" else "OFF"
+            detail = if (nextShuffle) "ON_${mode.name}" else "OFF"
         )
         val ordered = QueueOperations.computeOrderedQueueIndices(
             timeline = controller?.currentTimeline,

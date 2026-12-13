@@ -438,7 +438,8 @@ class ExampleRobolectricTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
-                AppDatabase.MIGRATION_8_9
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -580,7 +581,8 @@ class ExampleRobolectricTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
-                AppDatabase.MIGRATION_8_9
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -863,7 +865,7 @@ class ExampleRobolectricTest {
 
             // Preview before restoring
             val preview = backupManager.previewBackupFromUri(backupUri)
-            assertEquals(3, preview.schemaVersion)
+            assertEquals(4, preview.schemaVersion)
             assertEquals(1, preview.playlistsCount)
             assertEquals(1, preview.smartPlaylistsCount)
             assertEquals(2, preview.genresCount)

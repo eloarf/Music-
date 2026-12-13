@@ -26,6 +26,11 @@ import com.example.data.model.Song
 import com.example.data.model.UserSettings
 import com.example.data.repository.AnalyticsRepository
 import com.example.data.scanner.ScanSummary
+import com.example.playback.SmartShuffleMode
+import com.example.playlists.ContextualPlaylistEngine
+import com.example.playlists.ContextualPlaylistSuggestion
+import com.example.playlists.MoodPlaylistEngine
+import com.example.playlists.MoodPlaylistMix
 import com.example.ui.library.AlbumGroup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +75,9 @@ data class HomeUiState(
     val layoutDensity: HomeLayoutDensity = HomeLayoutDensity.SPACIOUS,
     val playlistCardCount: Int = 8,
     val visibleGlanceMetrics: Set<String> = GlanceStatMetric.DEFAULT_NAMES,
+    val smartShuffleMode: SmartShuffleMode = SmartShuffleMode.BALANCED,
+    val contextualSuggestions: List<ContextualPlaylistSuggestion> = emptyList(),
+    val moodMixes: List<MoodPlaylistMix> = emptyList(),
     val hasSeenQueueGestureHint: Boolean = false,
     val isScanning: Boolean = false,
     val scanMessage: String? = null
@@ -135,7 +143,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         val continueSong = resumeSong ?: recentPlayed.firstOrNull()
 
         val favorites = available
-            .filter { it.isFavorite || it.rating >= 4 }
+            .filter { it.isFavorite || it.rating >= 8 }
             .sortedWith(compareByDescending<Song> { it.isFavorite }.thenByDescending { it.rating })
             .take(12)
 
@@ -270,6 +278,15 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             dailySummaries.mapTo(HashSet(dailySummaries.size)) { it.date }
         )
 
+        val contextualSuggestions = ContextualPlaylistEngine.generateSuggestions(
+            songs = available,
+            sessions = monthSessions.ifEmpty { recentSessions }
+        )
+        val moodMixes = MoodPlaylistEngine.generateMoodMixes(
+            songs = available,
+            sessions = monthSessions.ifEmpty { recentSessions }
+        )
+
         HomeUiState(
             resumeSnapshot = resumeSnapshot,
             resumeSong = resumeSong,
@@ -301,6 +318,9 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             layoutDensity = settings.homeLayoutDensity,
             playlistCardCount = settings.homePlaylistCardCount,
             visibleGlanceMetrics = settings.homeGlanceMetrics,
+            smartShuffleMode = settings.smartShuffleMode,
+            contextualSuggestions = contextualSuggestions,
+            moodMixes = moodMixes,
             hasSeenQueueGestureHint = settings.hasSeenQueueGestureHint,
             isScanning = scanning,
             scanMessage = msg
@@ -406,6 +426,24 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         val songs = uiState.value.allAvailableSongs
         if (songs.isEmpty()) return
         container.playbackController.playShuffled(songs, "HOME_SHUFFLE")
+    }
+
+    fun setSmartShuffleMode(mode: SmartShuffleMode) {
+        container.playbackController.setSmartShuffleMode(mode)
+    }
+
+    fun playMixShuffled(songs: List<Song>, source: String) {
+        if (songs.isEmpty()) return
+        container.playbackController.playShuffled(songs, source)
+    }
+
+    fun saveMixAsPlaylist(name: String, description: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        viewModelScope.launch {
+            val playlistId = container.playlistRepository.createManualPlaylist(name, description)
+            container.playlistRepository.addSongsToPlaylist(playlistId, songs.map { it.id })
+            scanMessage.value = "Saved '$name' (${songs.size} tracks) to Playlists."
+        }
     }
 
     fun playTagMix(tagName: String) {

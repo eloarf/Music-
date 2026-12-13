@@ -68,7 +68,8 @@ class AppContainer(context: Context) {
             context = context,
             musicRepository = musicRepository,
             settingsRepository = settingsRepository,
-            sessionTracker = sessionTracker
+            sessionTracker = sessionTracker,
+            listeningDao = database.listeningDao()
         )
     }
 

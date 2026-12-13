@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -45,17 +46,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.PlaylistModel
+import com.example.data.model.Song
+import com.example.playback.SmartShuffleMode
+import com.example.playlists.ContextualPlaylistSuggestion
+import com.example.playlists.MoodPlaylistMix
 import com.example.playlists.SmartPlaylistEngine
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.ContextualSuggestionCard
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MixTracklistPreviewSheet
+import com.example.ui.components.MoodMixCard
 import com.example.ui.components.SmartPlaylistRuleBuilderDialog
+import com.example.ui.components.SmartShuffleModeChip
+import com.example.ui.components.SmartShuffleModeSheet
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 
 @Composable
 fun PlaylistsScreen(
     viewModel: PlaylistsViewModel,
+    smartShuffleMode: SmartShuffleMode = SmartShuffleMode.BALANCED,
+    onSetSmartShuffleMode: (SmartShuffleMode) -> Unit = {},
+    onPlaySongs: (List<Song>, Int, String) -> Unit = { _, _, _ -> },
+    onShuffleSongs: (List<Song>, String) -> Unit = { _, _ -> },
     onOpenPlaylist: (Long) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -63,7 +77,10 @@ fun PlaylistsScreen(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSmartRulesDialog by remember { mutableStateOf(false) }
+    var showSmartShuffleSheet by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<PlaylistModel?>(null) }
+    var inspectedContextualMix by remember { mutableStateOf<ContextualPlaylistSuggestion?>(null) }
+    var inspectedMoodMix by remember { mutableStateOf<MoodPlaylistMix?>(null) }
 
     Scaffold(
         containerColor = tokens.background,
@@ -125,6 +142,79 @@ fun PlaylistsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Rules")
                     }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Shuffle Strategy",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.mutedText
+                    )
+                    SmartShuffleModeChip(
+                        mode = smartShuffleMode,
+                        onClick = { showSmartShuffleSheet = true },
+                        modifier = Modifier.testTag("playlists_smart_shuffle_chip")
+                    )
+                }
+            }
+
+            if (state.contextualSuggestions.isNotEmpty()) {
+                item(key = "playlists_contextual_strip") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Suggested for Right Now",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = tokens.primary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(state.contextualSuggestions, key = { it.id }) { suggestion ->
+                                ContextualSuggestionCard(
+                                    suggestion = suggestion,
+                                    onPlay = { onPlaySongs(suggestion.songs, 0, "CONTEXT:${suggestion.title}") },
+                                    onShuffle = { onShuffleSongs(suggestion.songs, "CONTEXT:${suggestion.title}") },
+                                    onInspect = { inspectedContextualMix = suggestion }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.moodMixes.isNotEmpty()) {
+                item(key = "playlists_mood_strip") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Intelligent Mood Mixes",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = tokens.accent
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(state.moodMixes, key = { it.id }) { mix ->
+                                MoodMixCard(
+                                    mix = mix,
+                                    onPlay = { onPlaySongs(mix.songs, 0, "MOOD:${mix.moodName}") },
+                                    onShuffle = { onShuffleSongs(mix.songs, "MOOD:${mix.moodName}") },
+                                    onInspect = { inspectedMoodMix = mix }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.playlists.isNotEmpty()) {
+                item(key = "playlists_saved_header") {
+                    Text(
+                        text = "Your Saved & Rule Playlists (${state.playlists.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.onBackground
+                    )
                 }
             }
 
@@ -277,6 +367,46 @@ fun PlaylistsScreen(
             dismissButton = {
                 TextButton(onClick = { deleteCandidate = null }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showSmartShuffleSheet) {
+        SmartShuffleModeSheet(
+            currentMode = smartShuffleMode,
+            onSelectMode = onSetSmartShuffleMode,
+            onDismiss = { showSmartShuffleSheet = false }
+        )
+    }
+
+    inspectedContextualMix?.let { suggestion ->
+        MixTracklistPreviewSheet(
+            title = suggestion.title,
+            subtitle = "${suggestion.windowLabel} · ${suggestion.songs.size} tracks",
+            reason = suggestion.reason,
+            songs = suggestion.songs,
+            onPlayAll = { onPlaySongs(suggestion.songs, 0, "CONTEXT:${suggestion.title}") },
+            onShuffleAll = { onShuffleSongs(suggestion.songs, "CONTEXT:${suggestion.title}") },
+            onPlayTrackAt = { idx -> onPlaySongs(suggestion.songs, idx, "CONTEXT:${suggestion.title}") },
+            onSaveAsPlaylist = {
+                viewModel.saveMixAsPlaylist(suggestion.title, suggestion.reason, suggestion.songs)
+            },
+            onDismiss = { inspectedContextualMix = null }
+        )
+    }
+
+    inspectedMoodMix?.let { mix ->
+        MixTracklistPreviewSheet(
+            title = mix.moodName,
+            subtitle = "${mix.songs.size} tracks · ${mix.matchedByDescription}",
+            reason = mix.tagline,
+            songs = mix.songs,
+            onPlayAll = { onPlaySongs(mix.songs, 0, "MOOD:${mix.moodName}") },
+            onShuffleAll = { onShuffleSongs(mix.songs, "MOOD:${mix.moodName}") },
+            onPlayTrackAt = { idx -> onPlaySongs(mix.songs, idx, "MOOD:${mix.moodName}") },
+            onSaveAsPlaylist = {
+                viewModel.saveMixAsPlaylist(mix.moodName, mix.tagline, mix.songs)
+            },
+            onDismiss = { inspectedMoodMix = null }
         )
     }
 }

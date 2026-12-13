@@ -166,15 +166,22 @@ fun LibraryScreen(
                             "Music Library"
                         },
                         style = MaterialTheme.typography.headlineMedium,
-                        color = tokens.onBackground
+                        color = tokens.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${state.songs.size} tracks · ${state.albums.size} albums",
                         style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedText
+                        color = tokens.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = onOpenGlobalSearch,
                         modifier = Modifier.testTag("library_global_search_btn")
@@ -196,58 +203,6 @@ fun LibraryScreen(
                                 tint = if (state.isSelectionMode) tokens.primary else tokens.onBackground
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onOpenDiscovery,
-                        modifier = Modifier.testTag("library_discovery_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Explore,
-                            contentDescription = "Offline discovery",
-                            tint = tokens.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenDuplicates,
-                        modifier = Modifier.testTag("library_duplicates_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Inspect duplicates",
-                            tint = tokens.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenGenreManager,
-                        modifier = Modifier.testTag("library_genre_manager_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Category,
-                            contentDescription = "Manage genres",
-                            tint = tokens.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = onImportFolder,
-                        modifier = Modifier.testTag("library_import_folder_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = "Import folder via SAF",
-                            tint = tokens.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            if (hasAudioPermission) viewModel.scanDevice() else onRequestPermission()
-                        },
-                        modifier = Modifier.testTag("library_rescan_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Scan device audio",
-                            tint = tokens.primary
-                        )
                     }
                     Box {
                         IconButton(
@@ -279,6 +234,91 @@ fun LibraryScreen(
                             }
                         }
                     }
+                }
+            }
+
+            if (!state.isSelectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = tokens.screenPadding, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            if (hasAudioPermission) viewModel.scanDevice() else onRequestPermission()
+                        },
+                        label = { Text("Scan") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Scan device audio",
+                                tint = tokens.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("library_rescan_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onImportFolder,
+                        label = { Text("Import Folder") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = "Import folder via SAF",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("library_import_folder_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenDiscovery,
+                        label = { Text("Discover") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Explore,
+                                contentDescription = "Offline discovery",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("library_discovery_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenGenreManager,
+                        label = { Text("Genres") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Category,
+                                contentDescription = "Manage genres",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("library_genre_manager_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenDuplicates,
+                        label = { Text("Duplicates") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Inspect duplicates",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = tokens.pillShape,
+                        modifier = Modifier.testTag("library_duplicates_btn")
+                    )
                 }
             }
 

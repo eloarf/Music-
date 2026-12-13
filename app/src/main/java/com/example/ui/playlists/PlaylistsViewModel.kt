@@ -9,6 +9,10 @@ import com.example.data.database.entity.PlaylistEntity
 import com.example.data.database.entity.TagEntity
 import com.example.data.model.PlaylistModel
 import com.example.data.model.Song
+import com.example.playlists.ContextualPlaylistEngine
+import com.example.playlists.ContextualPlaylistSuggestion
+import com.example.playlists.MoodPlaylistEngine
+import com.example.playlists.MoodPlaylistMix
 import com.example.playlists.SmartPlaylistRuleSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +27,9 @@ import kotlinx.coroutines.launch
 data class PlaylistsUiState(
     val playlists: List<PlaylistModel> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
-    val allGenres: List<GenreEntity> = emptyList()
+    val allGenres: List<GenreEntity> = emptyList(),
+    val contextualSuggestions: List<ContextualPlaylistSuggestion> = emptyList(),
+    val moodMixes: List<MoodPlaylistMix> = emptyList()
 )
 
 class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
@@ -31,14 +37,38 @@ class PlaylistsViewModel(private val container: AppContainer) : ViewModel() {
     val uiState: StateFlow<PlaylistsUiState> = combine(
         container.playlistRepository.observePlaylistsWithCounts(),
         container.tagRepository.allTags,
-        container.genreRepository.allGenres
-    ) { playlists, tags, genres ->
-        PlaylistsUiState(playlists = playlists, allTags = tags, allGenres = genres)
+        container.genreRepository.allGenres,
+        container.musicRepository.observeAvailableSongs(),
+        container.database.listeningDao().observeRecentSessions(300)
+    ) { playlists, tags, genres, songs, sessions ->
+        val contextual = ContextualPlaylistEngine.generateSuggestions(
+            songs = songs,
+            sessions = sessions
+        )
+        val moods = MoodPlaylistEngine.generateMoodMixes(
+            songs = songs,
+            sessions = sessions
+        )
+        PlaylistsUiState(
+            playlists = playlists,
+            allTags = tags,
+            allGenres = genres,
+            contextualSuggestions = contextual,
+            moodMixes = moods
+        )
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = PlaylistsUiState()
     )
+
+    fun saveMixAsPlaylist(name: String, description: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        viewModelScope.launch {
+            val playlistId = container.playlistRepository.createManualPlaylist(name, description)
+            container.playlistRepository.addSongsToPlaylist(playlistId, songs.map { it.id })
+        }
+    }
 
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?> =
         container.playlistRepository.observePlaylistById(playlistId)

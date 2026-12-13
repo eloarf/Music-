@@ -75,7 +75,7 @@ data class PersonalMusicBackup(
     val userSettings: UserSettings? = null
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
     }
 }
 
@@ -329,11 +329,18 @@ class BackupManager(
                 }
             }
 
+            val legacyFivePointScale = backup.schemaVersion < 4
+
             // 1. Song ratings, favorites & manual metadata overrides
             backup.songOverrides.forEach { ov ->
                 val target = currentSongsByUri[ov.audioUri] ?: return@forEach
+                val scaledRating = if (legacyFivePointScale && ov.rating in 1..5) {
+                    ov.rating * 2
+                } else {
+                    ov.rating.coerceIn(0, 10)
+                }
                 val updated = target.copy(
-                    rating = ov.rating.coerceIn(0, 5),
+                    rating = scaledRating,
                     isFavorite = ov.isFavorite,
                     title = if (ov.metadataEditedByUser && !ov.title.isNullOrBlank()) ov.title else target.title,
                     artist = if (ov.metadataEditedByUser && !ov.artist.isNullOrBlank()) ov.artist else target.artist,
@@ -461,18 +468,25 @@ class BackupManager(
                 .associateBy { "${it.name.trim().lowercase()}_${it.playlistType}" }
             val oldPlaylistIdToNewId = mutableMapOf<Long, Long>()
             backup.playlists.forEach { pl ->
+                val migratedRulesJson = if (legacyFivePointScale && pl.smartRulesJson != null && !pl.smartRulesJson.contains("\"ratingScale\"")) {
+                    com.example.playlists.SmartPlaylistEngine.decode(pl.smartRulesJson)?.let { decoded ->
+                        com.example.playlists.SmartPlaylistEngine.encode(
+                            com.example.playlists.SmartPlaylistEngine.rescaleLegacyRuleSetIfNeeded(decoded, true)
+                        )
+                    } ?: pl.smartRulesJson
+                } else pl.smartRulesJson
                 val key = "${pl.name.trim().lowercase()}_${pl.playlistType}"
                 val existing = if (mode == RestoreMode.MERGE) existingPlaylistsByKey[key] else null
                 val resolvedId = if (existing != null) {
-                    if (pl.smartRulesJson != null && existing.smartRulesJson == null) {
+                    if (migratedRulesJson != null && existing.smartRulesJson == null) {
                         database.playlistDao().updatePlaylist(
-                            existing.copy(smartRulesJson = pl.smartRulesJson)
+                            existing.copy(smartRulesJson = migratedRulesJson)
                         )
                     }
                     existing.id
                 } else {
                     playlistsRestored++
-                    database.playlistDao().insertPlaylist(pl.copy(id = 0L))
+                    database.playlistDao().insertPlaylist(pl.copy(id = 0L, smartRulesJson = migratedRulesJson))
                 }
                 oldPlaylistIdToNewId[pl.id] = resolvedId
             }
@@ -508,8 +522,13 @@ class BackupManager(
                 val key = "${entry.createdAt}_${entry.title}_${entry.content.take(40)}"
                 if (mode == RestoreMode.REPLACE || key !in existingJournalKeys) {
                     val mappedSongId = entry.songId?.let { oldIdToNewSongId[it] }
+                    val scaledEntryRating = if (legacyFivePointScale && entry.rating in 1..5) {
+                        entry.rating * 2
+                    } else {
+                        entry.rating.coerceIn(0, 10)
+                    }
                     database.journalDao().insertEntry(
-                        entry.copy(id = 0L, songId = mappedSongId)
+                        entry.copy(id = 0L, songId = mappedSongId, rating = scaledEntryRating)
                     )
                     existingJournalKeys.add(key)
                     journalsRestored++

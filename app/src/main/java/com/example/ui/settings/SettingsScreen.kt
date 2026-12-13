@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.analytics.LegacyHistoryRepairPreview
 import com.example.backup.BackupPreview
 import com.example.backup.RestoreMode
+import com.example.ui.components.SmartShuffleModeSheet
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
 import java.text.DateFormat
@@ -81,6 +83,7 @@ fun SettingsScreen(
     val tokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
     var showFolderRulesDialog by remember { mutableStateOf(false) }
+    var showSmartShuffleDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -344,6 +347,27 @@ fun SettingsScreen(
                     }
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showSmartShuffleDialog = true }
+                        .padding(vertical = 8.dp)
+                        .testTag("settings_smart_shuffle_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Shuffle, contentDescription = null, tint = tokens.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Smart Shuffle Strategy", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${state.settings.smartShuffleMode.label} · ${state.settings.smartShuffleMode.subtitle}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
             }
         }
 
@@ -481,7 +505,7 @@ fun SettingsScreen(
         // Backup & Restore
         item {
             ThemedCard {
-                Text("Offline Backup & Restore (v3)", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
+                Text("Offline Backup & Restore (v4)", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     "Export or restore playlists, smart rules, ratings, favorites, lyrics, journal entries, genres, hashtags, history, themes & settings.",
@@ -649,6 +673,16 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showSmartShuffleDialog) {
+        SmartShuffleModeSheet(
+            currentMode = state.settings.smartShuffleMode,
+            onSelectMode = { mode ->
+                viewModel.updateSettings { it.copy(smartShuffleMode = mode) }
+            },
+            onDismiss = { showSmartShuffleDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -764,7 +798,7 @@ private fun HistoryRepairPreviewDialog(
                     color = tokens.primary
                 )
                 Text(
-                    "A full local v3 JSON safety backup will be created and verified automatically before any sessions are modified.",
+                    "A full local v4 JSON safety backup will be created and verified automatically before any sessions are modified.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )

@@ -14,6 +14,7 @@ import com.example.data.model.HomeSections
 import com.example.data.model.PlaybackResumeSnapshot
 import com.example.data.model.RepeatModePref
 import com.example.data.model.UserSettings
+import com.example.playback.SmartShuffleMode
 import com.example.themes.AppThemeConfig
 import com.example.themes.NowPlayingStyle
 import com.example.themes.ThemePresets
@@ -65,6 +66,7 @@ class SettingsRepository(private val context: Context) {
         val BASS_BOOST_STRENGTH = intPreferencesKey("bass_boost_strength")
         val LOUDNESS_GAIN_MB = intPreferencesKey("loudness_gain_mb")
         val SLEEP_TIMER_FADE_OUT = booleanPreferencesKey("sleep_timer_fade_out")
+        val SMART_SHUFFLE_MODE = stringPreferencesKey("smart_shuffle_mode")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -119,7 +121,10 @@ class SettingsRepository(private val context: Context) {
             } ?: emptyList(),
             bassBoostStrength = (prefs[Keys.BASS_BOOST_STRENGTH] ?: 0).coerceIn(0, 1000),
             loudnessGainMb = (prefs[Keys.LOUDNESS_GAIN_MB] ?: 0).coerceIn(0, 1500),
-            sleepTimerFadeOutEnabled = prefs[Keys.SLEEP_TIMER_FADE_OUT] ?: true
+            sleepTimerFadeOutEnabled = prefs[Keys.SLEEP_TIMER_FADE_OUT] ?: true,
+            smartShuffleMode = prefs[Keys.SMART_SHUFFLE_MODE]?.let { raw ->
+                runCatching { SmartShuffleMode.valueOf(raw) }.getOrNull()
+            } ?: SmartShuffleMode.BALANCED
         )
     }
 
@@ -256,6 +261,7 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.BASS_BOOST_STRENGTH] = next.bassBoostStrength.coerceIn(0, 1000)
                 prefs[Keys.LOUDNESS_GAIN_MB] = next.loudnessGainMb.coerceIn(0, 1500)
                 prefs[Keys.SLEEP_TIMER_FADE_OUT] = next.sleepTimerFadeOutEnabled
+                prefs[Keys.SMART_SHUFFLE_MODE] = next.smartShuffleMode.name
             }
         }
     }

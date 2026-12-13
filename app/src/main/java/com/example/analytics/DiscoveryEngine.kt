@@ -54,10 +54,10 @@ object DiscoveryEngine {
             .mapNotNull { songsById[it.key] }
             .take(15)
 
-        // Forgotten favorites: favorite or >=4 stars, not played in 14+ days (or never played)
+        // Forgotten favorites: favorite or >=8/10 rating, not played in 14+ days (or never played)
         val forgottenFavorites = availableSongs
             .filter { song ->
-                (song.isFavorite || song.rating >= 4) &&
+                (song.isFavorite || song.rating >= 8) &&
                     (lastPlayedMap[song.id] ?: 0L) < fourteenDaysAgo
             }
             .sortedWith(
@@ -122,7 +122,7 @@ object DiscoveryEngine {
 
         val forgottenFavorites = availableSongs
             .filter { song ->
-                (song.isFavorite || song.rating >= 4) &&
+                (song.isFavorite || song.rating >= 8) &&
                     (aggregateBySong[song.id]?.lastPlayedMs ?: 0L) < fourteenDaysAgo
             }
             .sortedWith(

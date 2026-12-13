@@ -20,6 +20,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -173,6 +174,7 @@ class MusicPlaybackService : MediaSessionService() {
                         .add(SessionCommand(CUSTOM_COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
                         .add(SessionCommand(CUSTOM_COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
                         .add(SessionCommand(CUSTOM_COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY))
+                        .add(SessionCommand(CUSTOM_COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY))
                         .build()
 
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -264,6 +266,25 @@ class MusicPlaybackService : MediaSessionService() {
                                 }
                             }
                         }
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
+                    CUSTOM_COMMAND_SET_SHUFFLE_ORDER -> {
+                        val indices = args.getIntArray(EXTRA_SHUFFLE_INDICES)
+                        val enableShuffle = args.getBoolean(EXTRA_ENABLE_SHUFFLE, false)
+                        if (indices != null &&
+                            indices.size == player.mediaItemCount &&
+                            indices.all { it in 0 until player.mediaItemCount } &&
+                            indices.toSet().size == player.mediaItemCount
+                        ) {
+                            player.setShuffleOrder(
+                                ShuffleOrder.DefaultShuffleOrder(indices, System.currentTimeMillis())
+                            )
+                        }
+                        if (enableShuffle && !player.shuffleModeEnabled) {
+                            player.shuffleModeEnabled = true
+                        }
+                        refreshCustomLayout(player)
                         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
                 }
@@ -505,6 +526,9 @@ class MusicPlaybackService : MediaSessionService() {
         const val CUSTOM_COMMAND_TOGGLE_SHUFFLE = "com.example.action.TOGGLE_SHUFFLE"
         const val CUSTOM_COMMAND_CYCLE_REPEAT = "com.example.action.CYCLE_REPEAT"
         const val CUSTOM_COMMAND_TOGGLE_FAVORITE = "com.example.action.TOGGLE_FAVORITE"
+        const val CUSTOM_COMMAND_SET_SHUFFLE_ORDER = "com.example.action.SET_SHUFFLE_ORDER"
+        const val EXTRA_SHUFFLE_INDICES = "shuffle_indices"
+        const val EXTRA_ENABLE_SHUFFLE = "enable_shuffle"
 
         const val ACTION_WIDGET_PLAY_PAUSE = "com.example.action.WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.example.action.WIDGET_NEXT"

@@ -78,11 +78,19 @@ import com.example.data.model.HomeLayoutDensity
 import com.example.data.model.HomeSections
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
+import com.example.playback.SmartShuffleMode
+import com.example.playlists.ContextualPlaylistSuggestion
+import com.example.playlists.MoodPlaylistMix
 import com.example.themes.ThemeFamily
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.ContextualSuggestionCard
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MixTracklistPreviewSheet
+import com.example.ui.components.MoodMixCard
 import com.example.ui.components.PermissionAndImportCard
 import com.example.ui.components.QueueGestureTipBanner
+import com.example.ui.components.SmartShuffleModeChip
+import com.example.ui.components.SmartShuffleModeSheet
 import com.example.ui.components.SwipeableSongRow
 import com.example.ui.components.ThemedCard
 import com.example.ui.library.AlbumGroup
@@ -119,6 +127,9 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
     var showCustomizeDialog by remember { mutableStateOf(false) }
+    var showSmartShuffleSheet by remember { mutableStateOf(false) }
+    var inspectedContextualMix by remember { mutableStateOf<ContextualPlaylistSuggestion?>(null) }
+    var inspectedMoodMix by remember { mutableStateOf<MoodPlaylistMix?>(null) }
 
     val activeSections = remember(state.sectionOrder, state.hiddenSections) {
         val base = (state.sectionOrder + HomeSections.DEFAULT_ORDER).distinct()
@@ -147,8 +158,10 @@ fun HomeScreen(
                 trackCount = state.allAvailableSongs.size,
                 todayMs = state.todayListenedMs,
                 streakDays = state.streakDays,
+                smartShuffleMode = state.smartShuffleMode,
                 isCompact = isCompact,
                 onShuffleAll = { viewModel.playAllShuffled() },
+                onPickShuffleMode = { showSmartShuffleSheet = true },
                 onOpenThemeStudio = onOpenThemeStudio,
                 onOpenSettings = onOpenSettings,
                 onOpenSearch = onOpenSearch,
@@ -350,6 +363,70 @@ fun HomeScreen(
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(if (activeSong != null && playbackState.isPlaying) "Pause" else "Resume")
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeSections.CONTEXTUAL_SUGGESTIONS -> {
+                    if (state.contextualSuggestions.isNotEmpty()) {
+                        item(key = "section_contextual_suggestions") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "For Right Now",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = tokens.onBackground
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(
+                                        items = state.contextualSuggestions,
+                                        key = { it.id },
+                                        contentType = { "contextual_card" }
+                                    ) { suggestion ->
+                                        ContextualSuggestionCard(
+                                            suggestion = suggestion,
+                                            onPlay = {
+                                                onPlaySongs(suggestion.songs, 0, "CONTEXT:${suggestion.title}")
+                                            },
+                                            onShuffle = {
+                                                viewModel.playMixShuffled(suggestion.songs, "CONTEXT:${suggestion.title}")
+                                            },
+                                            onInspect = { inspectedContextualMix = suggestion }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeSections.MOOD_MIXES -> {
+                    if (state.moodMixes.isNotEmpty()) {
+                        item(key = "section_mood_mixes") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Mood Mixes",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = tokens.onBackground
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(
+                                        items = state.moodMixes,
+                                        key = { it.id },
+                                        contentType = { "mood_card" }
+                                    ) { mix ->
+                                        MoodMixCard(
+                                            mix = mix,
+                                            onPlay = {
+                                                onPlaySongs(mix.songs, 0, "MOOD:${mix.moodName}")
+                                            },
+                                            onShuffle = {
+                                                viewModel.playMixShuffled(mix.songs, "MOOD:${mix.moodName}")
+                                            },
+                                            onInspect = { inspectedMoodMix = mix }
+                                        )
                                     }
                                 }
                             }
@@ -897,6 +974,54 @@ fun HomeScreen(
             onDismiss = { showCustomizeDialog = false }
         )
     }
+
+    if (showSmartShuffleSheet) {
+        SmartShuffleModeSheet(
+            currentMode = state.smartShuffleMode,
+            onSelectMode = { mode -> viewModel.setSmartShuffleMode(mode) },
+            onDismiss = { showSmartShuffleSheet = false }
+        )
+    }
+
+    inspectedContextualMix?.let { suggestion ->
+        MixTracklistPreviewSheet(
+            title = suggestion.title,
+            subtitle = "${suggestion.windowLabel} · ${suggestion.songs.size} tracks",
+            reason = suggestion.reason,
+            songs = suggestion.songs,
+            onPlayAll = { onPlaySongs(suggestion.songs, 0, "CONTEXT:${suggestion.title}") },
+            onShuffleAll = { viewModel.playMixShuffled(suggestion.songs, "CONTEXT:${suggestion.title}") },
+            onPlayTrackAt = { idx -> onPlaySongs(suggestion.songs, idx, "CONTEXT:${suggestion.title}") },
+            onSaveAsPlaylist = {
+                viewModel.saveMixAsPlaylist(
+                    name = suggestion.title,
+                    description = suggestion.reason,
+                    songs = suggestion.songs
+                )
+            },
+            onDismiss = { inspectedContextualMix = null }
+        )
+    }
+
+    inspectedMoodMix?.let { mix ->
+        MixTracklistPreviewSheet(
+            title = mix.moodName,
+            subtitle = "${mix.songs.size} tracks · ${mix.matchedByDescription}",
+            reason = mix.tagline,
+            songs = mix.songs,
+            onPlayAll = { onPlaySongs(mix.songs, 0, "MOOD:${mix.moodName}") },
+            onShuffleAll = { viewModel.playMixShuffled(mix.songs, "MOOD:${mix.moodName}") },
+            onPlayTrackAt = { idx -> onPlaySongs(mix.songs, idx, "MOOD:${mix.moodName}") },
+            onSaveAsPlaylist = {
+                viewModel.saveMixAsPlaylist(
+                    name = mix.moodName,
+                    description = mix.tagline,
+                    songs = mix.songs
+                )
+            },
+            onDismiss = { inspectedMoodMix = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1117,7 +1242,7 @@ private fun HorizontalSongCarousel(
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = "${song.rating}/5",
+                                    text = "${song.rating}/10",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = tokens.primary
                                 )
@@ -1378,8 +1503,10 @@ private fun HomeHeroHeader(
     trackCount: Int,
     todayMs: Long,
     streakDays: Int,
+    smartShuffleMode: SmartShuffleMode,
     isCompact: Boolean,
     onShuffleAll: () -> Unit,
+    onPickShuffleMode: () -> Unit,
     onOpenThemeStudio: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -1555,13 +1682,15 @@ private fun HomeHeroHeader(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
                         onClick = onShuffleAll,
                         enabled = trackCount > 0,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("home_shuffle_all_button"),
                         shape = tokens.pillShape,
                         colors = ButtonDefaults.buttonColors(
@@ -1575,22 +1704,25 @@ private fun HomeHeroHeader(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Shuffle All")
+                        Text("Shuffle All", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    SmartShuffleModeChip(
+                        mode = smartShuffleMode,
+                        onClick = onPickShuffleMode,
+                        modifier = Modifier.testTag("home_smart_shuffle_mode_chip")
+                    )
                     OutlinedButton(
                         onClick = onOpenWrapped,
                         modifier = Modifier
-                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("home_wrapped_button"),
                         shape = tokens.pillShape
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
+                            contentDescription = "Open Wrapped",
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Wrapped")
                     }
                 }
             }

@@ -262,7 +262,7 @@ class Phase1ArtistIntelligenceTest {
         helper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
 
@@ -273,8 +273,8 @@ class Phase1ArtistIntelligenceTest {
             assertEquals(listOf("The Weeknd", "Tyler"), songs[1L]!!.artists.map { it.name })
             assertEquals(listOf("AC/DC"), songs[2L]!!.artists.map { it.name })
 
-            // Verify user data untouched
-            assertEquals(5, songs[1L]!!.song.rating)
+            // Verify user data untouched (5-star v7 rating losslessly scaled to 10-point v10 scale)
+            assertEquals(10, songs[1L]!!.song.rating)
             assertTrue(songs[1L]!!.song.isFavorite)
             assertEquals(1, migratedDb.playlistDao().getAllPlaylistSongsOnce().size)
             assertEquals("Line one", migratedDb.lyricsDao().getLyricsForSongOnce(1L)!!.lyricsText)

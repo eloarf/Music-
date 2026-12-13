@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -230,24 +232,45 @@ fun JournalEntryEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Memory Rating", style = MaterialTheme.typography.labelMedium)
-                    Row {
-                        (1..5).forEach { star ->
-                            IconButton(
-                                onClick = { rating = if (rating == star) 0 else star },
-                                modifier = Modifier.size(32.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Memory Rating", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = if (rating > 0) "$rating / 10" else "Unrated",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (rating > 0) tokens.primary else tokens.mutedText
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        (1..10).forEach { score ->
+                            val selected = score <= rating
+                            Surface(
+                                shape = tokens.pillShape,
+                                color = if (selected) tokens.primary else tokens.surfaceVariant,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(tokens.pillShape)
+                                    .clickable { rating = if (rating == score) 0 else score }
+                                    .testTag("journal_rating_$score")
                             ) {
-                                Icon(
-                                    imageVector = if (star <= rating) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                    contentDescription = "Rate $star stars",
-                                    tint = if (star <= rating) tokens.primary else tokens.mutedText,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "$score",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) tokens.onPrimary else tokens.mutedText
+                                    )
+                                }
                             }
                         }
                     }

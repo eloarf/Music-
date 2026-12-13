@@ -117,7 +117,14 @@ fun SmartPlaylistRuleBuilderDialog(
 
                 Text("Minimum Rating", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0 to "Any", 3 to "3★+", 4 to "4★+", 5 to "5★").forEach { (r, label) ->
+                    listOf(
+                        0 to "Any",
+                        5 to "5/10+",
+                        7 to "7/10+",
+                        8 to "8/10+",
+                        9 to "9/10+",
+                        10 to "10/10"
+                    ).forEach { (r, label) ->
                         FilterChip(
                             selected = minRating == r,
                             onClick = { minRating = r },

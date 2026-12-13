@@ -57,7 +57,7 @@ class JournalRepository(
             updatedAt = now,
             mood = mood?.trim()?.takeIf { it.isNotEmpty() },
             tagsCsv = normalizedTags,
-            rating = rating.coerceIn(0, 5),
+            rating = rating.coerceIn(0, 10),
             songId = linkedSong?.id,
             songTitleSnapshot = linkedSong?.title,
             artistSnapshot = resolvedArtist,
@@ -106,7 +106,7 @@ class JournalRepository(
                 updatedAt = now,
                 mood = mood?.trim()?.takeIf { it.isNotEmpty() },
                 tagsCsv = normalizedTags,
-                rating = rating.coerceIn(0, 5),
+                rating = rating.coerceIn(0, 10),
                 songId = finalSongId,
                 songTitleSnapshot = finalSongTitle,
                 artistSnapshot = finalArtist,
@@ -135,7 +135,7 @@ class JournalRepository(
                     appendLine("*Subject:* ${listOfNotNull(e.artistSnapshot, e.albumSnapshot).joinToString(" · ")}")
                 }
                 if (!e.mood.isNullOrBlank()) appendLine("*Mood:* ${e.mood}")
-                if (e.rating > 0) appendLine("*Rating:* ${"★".repeat(e.rating)}")
+                if (e.rating > 0) appendLine("*Rating:* ${e.rating}/10")
                 if (e.tagsCsv.isNotBlank()) appendLine("*Tags:* ${e.tagsCsv.split(",").joinToString(" ") { "#$it" }}")
                 appendLine()
                 appendLine(e.content)

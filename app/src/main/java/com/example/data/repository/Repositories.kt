@@ -133,7 +133,7 @@ class MusicRepository(
     }
 
     suspend fun setSongRating(id: Long, rating: Int) {
-        songDao.setRating(id, rating.coerceIn(0, 5))
+        songDao.setRating(id, rating.coerceIn(0, 10))
     }
 
     suspend fun setSongFavorite(id: Long, isFavorite: Boolean) {
