@@ -1,18 +1,30 @@
 package com.example.ui.library
 
+import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -59,16 +72,29 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.example.data.model.LibrarySortOption
 import com.example.data.model.Song
 import com.example.playback.PlaybackUiState
@@ -118,6 +144,51 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val searchQueryText by viewModel.searchQueryText.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
+    val coroutineScope = rememberCoroutineScope()
+    val libraryListState = rememberLazyListState()
+
+    val isAlphabeticalSongMode = state.selectedTab == LibraryTab.SONGS &&
+        state.sortOption == LibrarySortOption.TITLE &&
+        state.songs.isNotEmpty()
+    val sectionedSongs = remember(state.songs, isAlphabeticalSongMode) {
+        if (isAlphabeticalSongMode) {
+            AlphabetSectionBuilder.buildSectionedSongItems(state.songs)
+        } else {
+            SectionedSongsResult(emptyList(), emptyMap())
+        }
+    }
+    val showAlphabetScroller = isAlphabeticalSongMode && state.songs.size >= 8
+    var activeScrubLetter by remember { mutableStateOf<String?>(null) }
+
+    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+    var showQuickActionsBar by remember { mutableStateOf(true) }
+    var lastScrollIndex by remember { mutableIntStateOf(0) }
+    var lastScrollOffset by remember { mutableIntStateOf(0) }
+    val isAtTop by remember {
+        derivedStateOf {
+            libraryListState.firstVisibleItemIndex == 0 && libraryListState.firstVisibleItemScrollOffset < 24
+        }
+    }
+    LaunchedEffect(libraryListState, state.selectedTab) {
+        snapshotFlow {
+            libraryListState.firstVisibleItemIndex to libraryListState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            val scrollingDown = index > lastScrollIndex || (index == lastScrollIndex && offset > lastScrollOffset + 18)
+            val scrollingUp = index < lastScrollIndex || (index == lastScrollIndex && offset < lastScrollOffset - 18)
+            when {
+                index == 0 && offset < 24 -> showQuickActionsBar = true
+                scrollingDown && index >= 1 -> showQuickActionsBar = false
+                scrollingUp -> showQuickActionsBar = true
+            }
+            lastScrollIndex = index
+            lastScrollOffset = offset
+        }
+    }
+
+    LaunchedEffect(state.songs, state.selectedTab, state.sortOption) {
+        activeScrubLetter = null
+        showQuickActionsBar = true
+    }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var actionSong by remember { mutableStateOf<Song?>(null) }
@@ -237,12 +308,24 @@ fun LibraryScreen(
                 }
             }
 
-            if (!state.isSelectionMode) {
+            AnimatedVisibility(
+                visible = !state.isSelectionMode && (showQuickActionsBar || isAtTop),
+                enter = if (animatorsEnabled) {
+                    expandVertically(tween(180)) + fadeIn(tween(160))
+                } else {
+                    fadeIn(tween(0))
+                },
+                exit = if (animatorsEnabled) {
+                    shrinkVertically(tween(150)) + fadeOut(tween(120))
+                } else {
+                    fadeOut(tween(0))
+                }
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = tokens.screenPadding, vertical = 2.dp),
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -438,16 +521,29 @@ fun LibraryScreen(
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = tokens.screenPadding,
-                end = tokens.screenPadding,
-                top = 6.dp,
-                bottom = 110.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
+        val preSongsItemCount = 1 +
+            (if (state.allGenres.isNotEmpty()) 1 else 0) +
+            (if (state.allTags.isNotEmpty()) 1 else 0) +
+            (if (state.statusBanner != null) 1 else 0) +
+            (if (state.songs.isEmpty() && (!hasAudioPermission || (searchQueryText.isBlank() && state.selectedGenreFilter == null && state.selectedTagFilter == null))) 1 else 0) +
+            (if (state.songs.isNotEmpty() && !state.hasSeenQueueGestureHint) 1 else 0)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) {
+            LazyColumn(
+                state = libraryListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = tokens.screenPadding,
+                    end = if (showAlphabetScroller) tokens.screenPadding + 28.dp else tokens.screenPadding,
+                    top = 6.dp,
+                    bottom = 110.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(tokens.itemSpacing)
+            ) {
             item(key = "library_search_bar", contentType = "search_bar") {
                 OutlinedTextField(
                     value = searchQueryText,
@@ -573,24 +669,92 @@ fun LibraryScreen(
                                 )
                             }
                         }
-                        itemsIndexed(
-                            items = state.songs,
-                            key = { _, s -> s.id },
-                            contentType = { _, _ -> "song_row" }
-                        ) { idx, song ->
-                            SwipeableSongRow(
-                                song = song,
-                                isCurrent = playbackState.currentSong?.id == song.id,
-                                isPlaying = playbackState.isPlaying,
-                                onPlayClick = { onPlaySongs(state.songs, idx, "LIBRARY") },
-                                onMoreClick = { actionSong = song },
-                                onSwipeAddToQueue = { onAddToQueue(song) },
-                                onSwipePlayNext = { onPlayNext(song) },
-                                selectionMode = state.isSelectionMode,
-                                isSelected = song.id in state.selectedSongIds,
-                                onToggleSelect = { viewModel.toggleSongSelection(song.id) },
-                                onLongClick = { viewModel.startSelectionWithSong(song.id) }
-                            )
+                        if (isAlphabeticalSongMode) {
+                            items(
+                                items = sectionedSongs.entries,
+                                key = { entry ->
+                                    when (entry) {
+                                        is LibrarySongListEntry.SectionHeader -> "alpha_header_${entry.letter}"
+                                        is LibrarySongListEntry.Track -> entry.song.id
+                                    }
+                                },
+                                contentType = { entry ->
+                                    when (entry) {
+                                        is LibrarySongListEntry.SectionHeader -> "alpha_header"
+                                        is LibrarySongListEntry.Track -> "song_row"
+                                    }
+                                }
+                            ) { entry ->
+                                when (entry) {
+                                    is LibrarySongListEntry.SectionHeader -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp)
+                                                .testTag("alpha_section_header_${entry.letter}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(tokens.pillShape)
+                                                    .background(tokens.primary.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = entry.letter,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.primary
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(1.dp)
+                                                    .background(tokens.mutedText.copy(alpha = 0.18f))
+                                            )
+                                        }
+                                    }
+
+                                    is LibrarySongListEntry.Track -> {
+                                        val song = entry.song
+                                        SwipeableSongRow(
+                                            song = song,
+                                            isCurrent = playbackState.currentSong?.id == song.id,
+                                            isPlaying = playbackState.isPlaying,
+                                            onPlayClick = { onPlaySongs(state.songs, entry.indexInSongs, "LIBRARY") },
+                                            onMoreClick = { actionSong = song },
+                                            onSwipeAddToQueue = { onAddToQueue(song) },
+                                            onSwipePlayNext = { onPlayNext(song) },
+                                            selectionMode = state.isSelectionMode,
+                                            isSelected = song.id in state.selectedSongIds,
+                                            onToggleSelect = { viewModel.toggleSongSelection(song.id) },
+                                            onLongClick = { viewModel.startSelectionWithSong(song.id) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = state.songs,
+                                key = { _, s -> s.id },
+                                contentType = { _, _ -> "song_row" }
+                            ) { idx, song ->
+                                SwipeableSongRow(
+                                    song = song,
+                                    isCurrent = playbackState.currentSong?.id == song.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    onPlayClick = { onPlaySongs(state.songs, idx, "LIBRARY") },
+                                    onMoreClick = { actionSong = song },
+                                    onSwipeAddToQueue = { onAddToQueue(song) },
+                                    onSwipePlayNext = { onPlayNext(song) },
+                                    selectionMode = state.isSelectionMode,
+                                    isSelected = song.id in state.selectedSongIds,
+                                    onToggleSelect = { viewModel.toggleSongSelection(song.id) },
+                                    onLongClick = { viewModel.startSelectionWithSong(song.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -1017,6 +1181,30 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
+            if (showAlphabetScroller && sectionedSongs.letterOffsets.isNotEmpty()) {
+                AlphabetFastScroller(
+                    availableLetters = sectionedSongs.letterOffsets.keys,
+                    activeLetter = activeScrubLetter,
+                    onScrubLetter = { touchedLetter ->
+                        val resolvedLetter = AlphabetSectionBuilder.nearestAvailableLetter(
+                            targetLetter = touchedLetter,
+                            availableOffsets = sectionedSongs.letterOffsets
+                        )
+                        activeScrubLetter = resolvedLetter ?: touchedLetter
+                        val offset = resolvedLetter?.let { sectionedSongs.letterOffsets[it] }
+                        if (offset != null) {
+                            coroutineScope.launch {
+                                libraryListState.scrollToItem(preSongsItemCount + offset)
+                            }
+                        }
+                    },
+                    onScrubEnd = { activeScrubLetter = null },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp, top = 8.dp, bottom = 96.dp)
+                )
+            }
         }
     }
 
@@ -1108,6 +1296,7 @@ fun LibraryScreen(
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
+            onSetRating = { rating -> viewModel.setSongRating(freshSong.id, rating) },
             onDismiss = { detailsSong = null }
         )
     }
@@ -1288,3 +1477,103 @@ fun LibraryScreen(
         )
     }
 }
+
+@Composable
+private fun AlphabetFastScroller(
+    availableLetters: Set<String>,
+    activeLetter: String?,
+    onScrubLetter: (String) -> Unit,
+    onScrubEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val letters = AlphabetIndexHelper.INDEX_LETTERS
+    var barHeightPx by remember { mutableFloatStateOf(1f) }
+    var lastTouchY by remember { mutableFloatStateOf(0f) }
+
+    Box(modifier = modifier) {
+        if (activeLetter != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        val bubblePx = (lastTouchY - 26.dp.toPx())
+                            .coerceIn(0f, (barHeightPx - 52.dp.toPx()).coerceAtLeast(0f))
+                        IntOffset(x = (-40).dp.roundToPx(), y = bubblePx.roundToInt())
+                    }
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(tokens.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = activeLetter,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.onPrimary
+                )
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(26.dp)
+                .clip(tokens.pillShape)
+                .background(tokens.surface.copy(alpha = 0.72f))
+                .padding(vertical = 4.dp)
+                .onSizeChanged { barHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                .pointerInput(letters, availableLetters) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val height = size.height.toFloat().coerceAtLeast(1f)
+                        fun pickLetter(y: Float): String {
+                            lastTouchY = y.coerceIn(0f, height)
+                            val idx = ((lastTouchY / height) * letters.size)
+                                .toInt()
+                                .coerceIn(0, letters.lastIndex)
+                            return letters[idx]
+                        }
+                        onScrubLetter(pickLetter(down.position.y))
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                onScrubEnd()
+                                break
+                            }
+                            onScrubLetter(pickLetter(change.position.y))
+                            change.consume()
+                        }
+                    }
+                }
+                .testTag("library_alphabet_scroller")
+        ) {
+            val compactText = maxHeight < 420.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceEvenly,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                letters.forEach { letter ->
+                    val isAvailable = letter in availableLetters
+                    val isActive = letter == activeLetter
+                    Text(
+                        text = letter,
+                        fontSize = if (compactText) 8.sp else 9.5.sp,
+                        lineHeight = if (compactText) 9.sp else 11.sp,
+                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = when {
+                            isActive -> tokens.primary
+                            isAvailable -> tokens.onBackground.copy(alpha = 0.85f)
+                            else -> tokens.mutedText.copy(alpha = 0.35f)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+

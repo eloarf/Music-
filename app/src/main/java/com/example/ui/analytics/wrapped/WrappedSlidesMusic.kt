@@ -287,6 +287,14 @@ fun WrappedGenresAndShiftsSlide(
                 StatMiniTile("Unclassified", "${String.format(Locale.US, "%.1f", gu.unclassifiedPercent)}%", Modifier.weight(1f))
             }
 
+            if (gu.stats.isNotEmpty()) {
+                Text(
+                    "Multi-genre tracks split time & play credit 1/N across assigned genres so shares sum to 100%.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText
+                )
+            }
+
             dominantGenre?.let { dom ->
                 ThemedCard(
                     containerColor = tokens.primary.copy(alpha = 0.1f),

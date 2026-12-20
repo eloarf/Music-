@@ -24,6 +24,14 @@ internal object WrappedEntityAnalyticsCalculator {
         val top10UnionMs: Long
     )
 
+    data class SongDeepRankingSet(
+        val byTime: List<WrappedSongDeepStat>,
+        val byPlays: List<WrappedSongDeepStat>,
+        val byCompleted: List<WrappedSongDeepStat>,
+        val bySkipped: List<WrappedSongDeepStat>,
+        val unskippableGems: List<WrappedSongDeepStat>
+    )
+
     fun computeDeepSongs(
         sessions: List<ListeningSessionEntity>,
         totalMsAll: Long,
@@ -33,6 +41,27 @@ internal object WrappedEntityAnalyticsCalculator {
         songsById: Map<Long, SongWithRelations>,
         timeZone: TimeZone
     ): Triple<List<WrappedSongDeepStat>, List<WrappedSongDeepStat>, List<WrappedSongDeepStat>> {
+        val ranking = computeDeepSongRankings(
+            sessions = sessions,
+            totalMsAll = totalMsAll,
+            totalQualifiedPlaysAll = totalQualifiedPlaysAll,
+            totalAttemptsAll = totalAttemptsAll,
+            totalActiveDaysAll = totalActiveDaysAll,
+            songsById = songsById,
+            timeZone = timeZone
+        )
+        return Triple(ranking.byTime, ranking.byPlays, ranking.unskippableGems)
+    }
+
+    fun computeDeepSongRankings(
+        sessions: List<ListeningSessionEntity>,
+        totalMsAll: Long,
+        totalQualifiedPlaysAll: Int,
+        totalAttemptsAll: Int,
+        totalActiveDaysAll: Int,
+        songsById: Map<Long, SongWithRelations>,
+        timeZone: TimeZone
+    ): SongDeepRankingSet {
         class BucketAcc(var totalMs: Long = 0L, var attempts: Int = 0, var qualified: Int = 0)
 
         class SongAcc(
@@ -225,6 +254,24 @@ internal object WrappedEntityAnalyticsCalculator {
             )
         ) { it.qualifiedPlays.toLong() }
 
+        val byCompleted = applyDenseTiedRanks(
+            rawStats.sortedWith(
+                compareByDescending<WrappedSongDeepStat> { it.completedPlays }
+                    .thenByDescending { it.completionRatePercent }
+                    .thenByDescending { it.totalMs }
+                    .thenBy { it.title.lowercase(Locale.US) }
+            )
+        ) { it.completedPlays.toLong() }
+
+        val bySkipped = applyDenseTiedRanks(
+            rawStats.filter { it.explicitSkips > 0 }.sortedWith(
+                compareByDescending<WrappedSongDeepStat> { it.explicitSkips }
+                    .thenByDescending { it.skipRatePercent }
+                    .thenByDescending { it.attempts }
+                    .thenBy { it.title.lowercase(Locale.US) }
+            )
+        ) { it.explicitSkips.toLong() }
+
         val unskippable = rawStats
             .filter { it.qualifiedPlays >= MIN_RATE_ATTEMPTS }
             .sortedWith(
@@ -235,7 +282,13 @@ internal object WrappedEntityAnalyticsCalculator {
             )
             .take(10)
 
-        return Triple(byTime, byPlays, unskippable)
+        return SongDeepRankingSet(
+            byTime = byTime,
+            byPlays = byPlays,
+            byCompleted = byCompleted,
+            bySkipped = bySkipped,
+            unskippableGems = unskippable
+        )
     }
 
     fun computeArtistUniverse(

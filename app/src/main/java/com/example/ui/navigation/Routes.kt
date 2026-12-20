@@ -39,6 +39,9 @@ data class ArtistDetailRoute(val artistName: String)
 object TagManagerRoute
 
 @Serializable
+data class TagDetailRoute(val tagName: String)
+
+@Serializable
 object GenreManagerRoute
 
 @Serializable

@@ -28,11 +28,17 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,10 +59,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.analytics.LegacyHistoryRepairPreview
 import com.example.backup.BackupPreview
+import com.example.backup.CatalogueExportFormat
+import com.example.backup.CatalogueExportSummary
+import com.example.backup.CatalogueTxtSortOrder
 import com.example.backup.RestoreMode
+import com.example.core.FormatUtils
 import com.example.ui.components.SmartShuffleModeSheet
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
@@ -77,13 +88,16 @@ fun SettingsScreen(
     onOpenDuplicates: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit
+    onImportBackup: () -> Unit,
+    onExportCatalogue: (CatalogueExportFormat, CatalogueTxtSortOrder) -> Unit = { _, _ -> },
+    onShareCatalogue: (CatalogueExportFormat, CatalogueTxtSortOrder) -> Unit = { _, _ -> }
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
     var showFolderRulesDialog by remember { mutableStateOf(false) }
     var showSmartShuffleDialog by remember { mutableStateOf(false) }
+    var showCatalogueExportDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -502,50 +516,154 @@ fun SettingsScreen(
             }
         }
 
-        // Backup & Restore
+        // Offline Backup, Catalogue Export & Restore
         item {
             ThemedCard {
-                Text("Offline Backup & Restore (v4)", style = MaterialTheme.typography.titleMedium, color = tokens.primary)
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Export or restore playlists, smart rules, ratings, favorites, lyrics, journal entries, genres, hashtags, history, themes & settings.",
+                    "Offline Backup & Restore",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.primary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 1. Full App Backup
+                Text(
+                    "Full App Backup (v4 JSON)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.onSurface
+                )
+                Text(
+                    "Saves playlists, smart rules, ratings, favorites, lyrics, journal entries, genres, hashtags, listening history, themes & settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedText
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onExportBackup,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_backup_button"),
+                    shape = tokens.pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primary,
+                        contentColor = tokens.onPrimary
+                    )
                 ) {
-                    Button(
-                        onClick = onExportBackup,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("export_backup_button"),
-                        shape = tokens.pillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tokens.primary,
-                            contentColor = tokens.onPrimary
+                    Icon(Icons.Default.Backup, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Full App Backup")
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = tokens.surfaceVariant)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 2. Music Catalogue Export (separate from full app backup)
+                Text(
+                    "Export Music Catalogue (CSV / JSON / TXT)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.onSurface
+                )
+                Text(
+                    "Creates a portable inventory of every song indexed in your library — separate from app backups. Not limited to playlists or favorites.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showCatalogueExportDialog = true },
+                    enabled = !state.isExportingCatalogue,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_catalogue_button"),
+                    shape = tokens.pillShape
+                ) {
+                    if (state.isExportingCatalogue) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
                         )
-                    ) {
-                        Icon(Icons.Default.Backup, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Exporting catalogue…")
+                    } else {
+                        Icon(Icons.Default.TableChart, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export")
+                        Text("Export Music Catalogue")
                     }
-                    OutlinedButton(
-                        onClick = onImportBackup,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("import_backup_button"),
-                        shape = tokens.pillShape
-                    ) {
-                        Icon(Icons.Default.Restore, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restore")
-                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = tokens.surfaceVariant)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 3. Restore Backup
+                Text(
+                    "Restore Backup",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.onSurface
+                )
+                Text(
+                    "Restores a previously saved Personal Music backup file (v1–v4) with a preview before applying changes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onImportBackup,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_backup_button"),
+                    shape = tokens.pillShape
+                ) {
+                    Icon(Icons.Default.Restore, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Restore Backup")
                 }
             }
         }
+    }
+
+    if (showCatalogueExportDialog) {
+        CatalogueExportDialog(
+            onDismiss = { showCatalogueExportDialog = false },
+            onSaveToDevice = { format, sortOrder ->
+                showCatalogueExportDialog = false
+                onExportCatalogue(format, sortOrder)
+            },
+            onShareFile = { format, sortOrder ->
+                showCatalogueExportDialog = false
+                onShareCatalogue(format, sortOrder)
+            }
+        )
+    }
+
+    state.lastCatalogueExportSummary?.let { summary ->
+        CatalogueExportSummaryDialog(
+            summary = summary,
+            onDismiss = { viewModel.clearCatalogueExportSummary() }
+        )
+    }
+
+    state.catalogueExportError?.let { errorMsg ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearCatalogueExportError() },
+            title = { Text("Catalogue Export Failed") },
+            text = {
+                Text(
+                    errorMsg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.onSurface
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.clearCatalogueExportError() },
+                    modifier = Modifier.testTag("dismiss_catalogue_error_button")
+                ) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     state.pendingBackupPreview?.let { preview ->
@@ -841,4 +959,162 @@ private fun SettingSwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+@Composable
+private fun CatalogueExportDialog(
+    onDismiss: () -> Unit,
+    onSaveToDevice: (CatalogueExportFormat, CatalogueTxtSortOrder) -> Unit,
+    onShareFile: (CatalogueExportFormat, CatalogueTxtSortOrder) -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var selectedFormat by remember { mutableStateOf(CatalogueExportFormat.CSV) }
+    var selectedSortOrder by remember { mutableStateOf(CatalogueTxtSortOrder.ARTIST) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export Music Catalogue") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Exports every song indexed in your local library with normalized artist credits, genres, tags, duration, ratings & file info. Does not export audio files or listening history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+                Text("Format", style = MaterialTheme.typography.labelLarge, color = tokens.primary)
+                CatalogueExportFormat.entries.forEach { format ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedFormat = format }
+                            .padding(vertical = 2.dp)
+                            .testTag("catalogue_format_${format.extension}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedFormat == format,
+                            onClick = { selectedFormat = format }
+                        )
+                        Column {
+                            Text(format.label, style = MaterialTheme.typography.bodyMedium)
+                            val desc = when (format) {
+                                CatalogueExportFormat.CSV -> "UTF-8 spreadsheet, one row per song"
+                                CatalogueExportFormat.JSON -> "Structured schema preserving artist/genre/tag arrays"
+                                CatalogueExportFormat.TXT -> "Clean human-readable list"
+                            }
+                            Text(desc, style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                        }
+                    }
+                }
+                if (selectedFormat == CatalogueExportFormat.TXT) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Text Sort Order", style = MaterialTheme.typography.labelLarge, color = tokens.primary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CatalogueTxtSortOrder.entries.forEach { order ->
+                            FilterChip(
+                                selected = selectedSortOrder == order,
+                                onClick = { selectedSortOrder = order },
+                                label = {
+                                    Text(
+                                        if (order == CatalogueTxtSortOrder.ARTIST) "By Artist" else "By Title"
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalogue_sort_${order.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Disc number, bitrate, and sample rate are not indexed locally and are left blank/null.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onShareFile(selectedFormat, selectedSortOrder) },
+                    modifier = Modifier.testTag("catalogue_share_button")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Share")
+                }
+                Button(
+                    onClick = { onSaveToDevice(selectedFormat, selectedSortOrder) },
+                    modifier = Modifier.testTag("catalogue_save_button")
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Save")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun CatalogueExportSummaryDialog(
+    summary: CatalogueExportSummary,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    val dateLabel = remember(summary.exportedAtEpochMs) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(summary.exportedAtEpochMs))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (summary.isShared) "Catalogue Ready to Share" else "Catalogue Exported")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Format: ${summary.format.label}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.primary
+                )
+                Text(
+                    "Songs exported: ${summary.totalSongs} (${summary.availableSongs} available" +
+                        if (summary.unavailableSongs > 0) ", ${summary.unavailableSongs} unavailable)" else ")",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text("Unique artists: ${summary.uniqueArtists}", style = MaterialTheme.typography.bodySmall)
+                Text("Unique albums: ${summary.uniqueAlbums}", style = MaterialTheme.typography.bodySmall)
+                Text("Unique genres: ${summary.uniqueGenres}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Songs with incomplete metadata: ${summary.incompleteMetadataCount}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (summary.incompleteMetadataCount > 0) tokens.mutedText else tokens.onSurface
+                )
+                Text(
+                    "File size: ${FormatUtils.formatFileSize(summary.bytesWritten)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Destination: ${summary.destinationLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedText
+                )
+                Text(
+                    "Completed: $dateLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("catalogue_summary_ok_button")
+            ) {
+                Text("Done")
+            }
+        }
+    )
 }

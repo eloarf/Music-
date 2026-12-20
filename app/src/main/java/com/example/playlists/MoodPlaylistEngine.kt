@@ -134,22 +134,22 @@ object MoodPlaylistEngine {
                 var score = 0.0
                 val reasons = mutableListOf<String>()
 
-                val tagHits = songTags.count { t -> profile.tagKeywords.any { kw -> t.contains(kw) || kw == t } }
-                if (tagHits > 0) {
-                    score += tagHits * 4.5
-                    reasons += "#tag match"
+                val matchedTagNames = songTags.filter { t -> profile.tagKeywords.any { kw -> t.contains(kw) || kw == t } }
+                if (matchedTagNames.isNotEmpty()) {
+                    score += matchedTagNames.size * 4.5
+                    reasons += matchedTagNames.take(2).map { "#$it" }
                 }
 
-                val genreHits = songGenres.count { g -> profile.genreKeywords.any { kw -> g.contains(kw) } }
-                if (genreHits > 0) {
-                    score += genreHits * 3.2
-                    reasons += "genre affinity"
+                val matchedGenreNames = songGenres.filter { g -> profile.genreKeywords.any { kw -> g.contains(kw) } }
+                if (matchedGenreNames.isNotEmpty()) {
+                    score += matchedGenreNames.size * 3.2
+                    reasons += matchedGenreNames.take(2)
                 }
 
                 val titleHits = profile.titleKeywords.count { kw -> lowerTitle.contains(kw) || lowerAlbum.contains(kw) }
                 if (titleHits > 0) {
                     score += titleHits * 1.4
-                    reasons += "title cue"
+                    reasons += "title cues"
                 }
 
                 if (profile.prefersHighRating && (song.rating >= 8 || song.isFavorite)) {
@@ -185,7 +185,7 @@ object MoodPlaylistEngine {
                     .eachCount()
                     .entries
                     .sortedByDescending { it.value }
-                    .take(2)
+                    .take(3)
                     .joinToString(" · ") { it.key }
                     .ifBlank { "metadata & listening signals" }
 

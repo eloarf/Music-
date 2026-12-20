@@ -53,7 +53,8 @@ import com.example.ui.theme.ThemeColorSwatches
 @Composable
 fun TagManagerScreen(
     viewModel: SettingsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenTag: (String) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tokens = LocalPersonalThemeTokens.current
@@ -151,7 +152,9 @@ fun TagManagerScreen(
                 }
             } else {
                 items(state.allTags, key = { it.id }) { tag ->
-                    ThemedCard {
+                    ThemedCard(
+                        onClick = { onOpenTag(tag.name) }
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically

@@ -47,6 +47,91 @@ enum class LibraryTab(val label: String) {
     FORMATS("Formats")
 }
 
+object AlphabetIndexHelper {
+    val INDEX_LETTERS: List<String> = listOf("#") + ('A'..'Z').map { it.toString() }
+
+    private val diacriticsRegex = Regex("\\p{M}+")
+
+    fun normalizedSortKey(value: String): String {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return ""
+        val decomposed = java.text.Normalizer.normalize(trimmed, java.text.Normalizer.Form.NFD)
+        return diacriticsRegex.replace(decomposed, "").lowercase(java.util.Locale.US)
+    }
+
+    fun sectionBucketForTitle(title: String): String {
+        val key = normalizedSortKey(title)
+        val firstChar = key.firstOrNull() ?: return "#"
+        return if (firstChar in 'a'..'z') firstChar.uppercaseChar().toString() else "#"
+    }
+
+    fun sectionSortRank(bucket: String): Int =
+        if (bucket == "#") 0 else 1 + (bucket.firstOrNull()?.minus('A') ?: 26)
+
+    val titleComparator: Comparator<Song> = Comparator { a, b ->
+        val bucketA = sectionBucketForTitle(a.title)
+        val bucketB = sectionBucketForTitle(b.title)
+        val rankCmp = sectionSortRank(bucketA).compareTo(sectionSortRank(bucketB))
+        if (rankCmp != 0) return@Comparator rankCmp
+        val titleCmp = normalizedSortKey(a.title).compareTo(normalizedSortKey(b.title))
+        if (titleCmp != 0) return@Comparator titleCmp
+        val artistCmp = normalizedSortKey(a.artist).compareTo(normalizedSortKey(b.artist))
+        if (artistCmp != 0) return@Comparator artistCmp
+        a.id.compareTo(b.id)
+    }
+}
+
+sealed interface LibrarySongListEntry {
+    data class SectionHeader(val letter: String) : LibrarySongListEntry
+    data class Track(val song: Song, val indexInSongs: Int) : LibrarySongListEntry
+}
+
+data class SectionedSongsResult(
+    val entries: List<LibrarySongListEntry>,
+    val letterOffsets: Map<String, Int>
+)
+
+object AlphabetSectionBuilder {
+    fun buildSectionedSongItems(songs: List<Song>): SectionedSongsResult {
+        if (songs.isEmpty()) return SectionedSongsResult(emptyList(), emptyMap())
+        val entries = ArrayList<LibrarySongListEntry>(songs.size + 27)
+        val letterOffsets = LinkedHashMap<String, Int>()
+        var currentLetter: String? = null
+        songs.forEachIndexed { idx, song ->
+            val bucket = AlphabetIndexHelper.sectionBucketForTitle(song.title)
+            if (bucket != currentLetter) {
+                currentLetter = bucket
+                letterOffsets[bucket] = entries.size
+                entries.add(LibrarySongListEntry.SectionHeader(bucket))
+            }
+            entries.add(LibrarySongListEntry.Track(song = song, indexInSongs = idx))
+        }
+        return SectionedSongsResult(entries = entries, letterOffsets = letterOffsets)
+    }
+
+    fun nearestAvailableLetter(
+        targetLetter: String,
+        availableOffsets: Map<String, Int>
+    ): String? {
+        if (availableOffsets.isEmpty()) return null
+        if (targetLetter in availableOffsets) return targetLetter
+        val letters = AlphabetIndexHelper.INDEX_LETTERS
+        val idx = letters.indexOf(targetLetter)
+        if (idx < 0) return availableOffsets.keys.firstOrNull()
+        var delta = 1
+        while (idx - delta >= 0 || idx + delta < letters.size) {
+            if (idx + delta < letters.size && letters[idx + delta] in availableOffsets) {
+                return letters[idx + delta]
+            }
+            if (idx - delta >= 0 && letters[idx - delta] in availableOffsets) {
+                return letters[idx - delta]
+            }
+            delta++
+        }
+        return availableOffsets.keys.firstOrNull()
+    }
+}
+
 @Immutable
 data class FolderGroup(
     val folderPath: String,
@@ -217,9 +302,17 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         }
 
         val sorted = when (sort) {
-            LibrarySortOption.TITLE -> filtered.sortedBy { it.title.lowercase() }
-            LibrarySortOption.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
-            LibrarySortOption.ALBUM -> filtered.sortedBy { it.album.lowercase() }
+            LibrarySortOption.TITLE -> filtered.sortedWith(AlphabetIndexHelper.titleComparator)
+            LibrarySortOption.ARTIST -> filtered.sortedWith(
+                compareBy<Song> { AlphabetIndexHelper.normalizedSortKey(it.artist) }
+                    .thenBy { AlphabetIndexHelper.normalizedSortKey(it.title) }
+                    .thenBy { it.id }
+            )
+            LibrarySortOption.ALBUM -> filtered.sortedWith(
+                compareBy<Song> { AlphabetIndexHelper.normalizedSortKey(it.album) }
+                    .thenBy { it.trackNumber }
+                    .thenBy { AlphabetIndexHelper.normalizedSortKey(it.title) }
+            )
             LibrarySortOption.RECENTLY_ADDED -> filtered.sortedByDescending { it.dateAdded }
             LibrarySortOption.DURATION -> filtered.sortedByDescending { it.durationMs }
         }
@@ -341,6 +434,15 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         container.musicRepository.observeAllSongs().map { all ->
             all.filter { song -> song.genres.any { it.id == genreId } }
         }.flowOn(Dispatchers.Default)
+
+    fun observeTagSongs(tagName: String): Flow<List<Song>> {
+        val normalizedTarget = tagName.trim().removePrefix("#")
+        return container.musicRepository.observeAllSongs().map { all ->
+            all.filter { song ->
+                song.tags.any { it.name.equals(normalizedTarget, ignoreCase = true) }
+            }
+        }.flowOn(Dispatchers.Default)
+    }
 
     fun observeArtistSongs(artistName: String): Flow<List<Song>> = combine(
         container.musicRepository.observeAllSongs(),
@@ -536,6 +638,23 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleTagForSong(songId: Long, tagName: String) {
         viewModelScope.launch {
             container.tagRepository.toggleTagForSong(songId, tagName)
+        }
+    }
+
+    fun removeTagFromSong(songId: Long, tagId: Long) {
+        viewModelScope.launch {
+            container.tagRepository.detachTag(songId, tagId)
+            statusBanner.value = "Removed tag from track."
+        }
+    }
+
+    fun addSongsToTag(songIds: List<Long>, tagName: String) {
+        if (songIds.isEmpty() || tagName.isBlank()) return
+        viewModelScope.launch {
+            val tag = container.tagRepository.applyTagToSongs(songIds, tagName)
+            if (tag != null) {
+                statusBanner.value = "Added #${tag.name} to ${songIds.distinct().size} track(s)."
+            }
         }
     }
 

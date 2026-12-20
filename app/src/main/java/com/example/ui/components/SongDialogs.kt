@@ -539,6 +539,7 @@ fun SongDetailsDialog(
     onEditGenres: (() -> Unit)? = null,
     onEditArtistCredits: (() -> Unit)? = null,
     onSaveMetadata: ((title: String, artist: String, albumArtist: String, album: String, year: Int) -> Unit)? = null,
+    onSetRating: ((Int) -> Unit)? = null,
     journalEntries: List<JournalEntryEntity> = emptyList(),
     onWriteJournal: (() -> Unit)? = null,
     onDismiss: () -> Unit
@@ -626,6 +627,18 @@ fun SongDetailsDialog(
                     DetailRow("File Name", song.fileName)
                     DetailRow("Source", song.sourceType)
                     DetailRow("Status", if (song.isAvailable) "Available on device" else "Unavailable (missing)")
+                    if (onSetRating != null) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text("Rating", style = MaterialTheme.typography.labelLarge)
+                        CompactRatingControl(
+                            rating = song.rating,
+                            onSetRating = onSetRating,
+                            testTagPrefix = "details_rating",
+                            songResetKey = song.id
+                        )
+                    } else if (song.rating > 0) {
+                        DetailRow("Rating", "${song.rating}/10")
+                    }
 
                     val credits = com.example.artists.ArtistCreditResolver.creditsForSong(song)
                     if (credits.isNotEmpty() || onEditArtistCredits != null) {

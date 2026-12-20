@@ -9,6 +9,9 @@ import com.example.artists.ArtistOperationResult
 import com.example.artists.ArtistRebuildPreview
 import com.example.artists.ArtistRole
 import com.example.backup.BackupPreview
+import com.example.backup.CatalogueExportFormat
+import com.example.backup.CatalogueExportSummary
+import com.example.backup.CatalogueTxtSortOrder
 import com.example.backup.LibraryMaintenanceWorker
 import com.example.backup.RestoreMode
 import com.example.core.AppContainer
@@ -50,6 +53,9 @@ data class SettingsUiState(
     val ambiguousSongs: List<Song> = emptyList(),
     val canUndoArtistEdit: Boolean = false,
     val undoArtistEditLabel: String? = null,
+    val isExportingCatalogue: Boolean = false,
+    val lastCatalogueExportSummary: CatalogueExportSummary? = null,
+    val catalogueExportError: String? = null,
     val statusMessage: String? = null
 )
 
@@ -59,7 +65,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     private val pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
     private val pendingHistoryRepairPreview = MutableStateFlow<LegacyHistoryRepairPreview?>(null)
     private val pendingArtistRebuildPreview = MutableStateFlow<ArtistRebuildPreview?>(null)
+    private val catalogueExportState = MutableStateFlow(CatalogueExportUiStatus())
     private var pendingBackupUri: Uri? = null
+
+    private data class CatalogueExportUiStatus(
+        val isExporting: Boolean = false,
+        val lastSummary: CatalogueExportSummary? = null,
+        val errorMessage: String? = null
+    )
 
     val uiState: StateFlow<SettingsUiState> = combine(
         container.settingsRepository.userSettings,
@@ -78,6 +91,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.musicRepository.observeAllSongs(),
         container.artistRepository.canUndo,
         container.artistRepository.lastUndoDescription,
+        catalogueExportState,
         statusMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -106,7 +120,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         val songs = values[13] as List<Song>
         val canUndo = values[14] as Boolean
         val undoLabel = values[15] as String?
-        val msg = values[16] as String?
+        val exportStatus = values[16] as CatalogueExportUiStatus
+        val msg = values[17] as String?
 
         val counts = songGenres.groupingBy { it.genreId }.eachCount()
         val flaggedSongs = songs.filter {
@@ -130,6 +145,9 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             ambiguousSongs = flaggedSongs,
             canUndoArtistEdit = canUndo,
             undoArtistEditLabel = undoLabel,
+            isExportingCatalogue = exportStatus.isExporting,
+            lastCatalogueExportSummary = exportStatus.lastSummary,
+            catalogueExportError = exportStatus.errorMessage,
             statusMessage = msg
         )
     }.flowOn(Dispatchers.Default).stateIn(
@@ -538,6 +556,77 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 is ArtistOperationResult.Error -> statusMessage.value = res.message
             }
         }
+    }
+
+    fun exportCatalogueToUri(
+        uri: Uri,
+        format: CatalogueExportFormat,
+        txtSortOrder: CatalogueTxtSortOrder,
+        destinationLabel: String = "Saved via file picker"
+    ) {
+        if (catalogueExportState.value.isExporting) return
+        catalogueExportState.value = CatalogueExportUiStatus(isExporting = true)
+        viewModelScope.launch {
+            runCatching {
+                container.catalogueExporter.exportToUri(
+                    uri = uri,
+                    format = format,
+                    txtSortOrder = txtSortOrder,
+                    destinationLabel = destinationLabel
+                )
+            }.onSuccess { summary ->
+                catalogueExportState.value = CatalogueExportUiStatus(
+                    isExporting = false,
+                    lastSummary = summary,
+                    errorMessage = null
+                )
+                statusMessage.value = "Exported ${summary.totalSongs} songs as ${summary.format.shortLabel}."
+            }.onFailure { err ->
+                catalogueExportState.value = CatalogueExportUiStatus(
+                    isExporting = false,
+                    lastSummary = null,
+                    errorMessage = err.message ?: "Unable to export music catalogue."
+                )
+            }
+        }
+    }
+
+    fun exportCatalogueForShare(
+        format: CatalogueExportFormat,
+        txtSortOrder: CatalogueTxtSortOrder,
+        onReady: (java.io.File, CatalogueExportSummary) -> Unit
+    ) {
+        if (catalogueExportState.value.isExporting) return
+        catalogueExportState.value = CatalogueExportUiStatus(isExporting = true)
+        viewModelScope.launch {
+            runCatching {
+                container.catalogueExporter.exportToShareCacheFile(
+                    format = format,
+                    txtSortOrder = txtSortOrder
+                )
+            }.onSuccess { (file, summary) ->
+                catalogueExportState.value = CatalogueExportUiStatus(
+                    isExporting = false,
+                    lastSummary = summary,
+                    errorMessage = null
+                )
+                onReady(file, summary)
+            }.onFailure { err ->
+                catalogueExportState.value = CatalogueExportUiStatus(
+                    isExporting = false,
+                    lastSummary = null,
+                    errorMessage = err.message ?: "Unable to prepare catalogue file for sharing."
+                )
+            }
+        }
+    }
+
+    fun clearCatalogueExportSummary() {
+        catalogueExportState.value = catalogueExportState.value.copy(lastSummary = null)
+    }
+
+    fun clearCatalogueExportError() {
+        catalogueExportState.value = catalogueExportState.value.copy(errorMessage = null)
     }
 
     fun clearStatusMessage() { statusMessage.value = null }

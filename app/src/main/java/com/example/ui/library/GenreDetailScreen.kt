@@ -374,6 +374,7 @@ fun GenreDetailScreen(
         SongDetailsDialog(
             song = freshSong,
             onEditGenres = { genreDialogSong = freshSong },
+            onSetRating = { rating -> viewModel.setSongRating(freshSong.id, rating) },
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },

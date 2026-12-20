@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.analytics.WrappedReport
 import com.example.core.FormatUtils
+import java.text.NumberFormat
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.ThemedCard
 import com.example.ui.theme.LocalPersonalThemeTokens
@@ -94,6 +95,7 @@ fun WrappedOpeningSlide(report: WrappedReport) {
                         .align(Alignment.BottomStart)
                         .padding(18.dp)
                 ) {
+                    val intFormatter = remember { NumberFormat.getIntegerInstance(Locale.US) }
                     Text(
                         text = "${report.period.label} PERSONAL DOCUMENTARY",
                         style = MaterialTheme.typography.labelMedium,
@@ -106,7 +108,7 @@ fun WrappedOpeningSlide(report: WrappedReport) {
                         color = tokens.onSurface
                     )
                     Text(
-                        text = "${String.format(Locale.US, "%.2f", ov.equivalentDays)} continuous days inside your music",
+                        text = "${intFormatter.format(ov.totalMinutes)} min total · ${ov.daysPart}d ${ov.hoursAfterDaysPart}h ${ov.minutesPart}m (${String.format(Locale.US, "%.2f", ov.equivalentDays)} eq. days)",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.mutedText
                     )
@@ -117,6 +119,13 @@ fun WrappedOpeningSlide(report: WrappedReport) {
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val intFormatter = remember { NumberFormat.getIntegerInstance(Locale.US) }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatMiniTile("Total Min", intFormatter.format(ov.totalMinutes), Modifier.weight(1f))
+                    StatMiniTile("Hours + Min", "${ov.hoursPart}h ${ov.minutesPart}m", Modifier.weight(1f))
+                    StatMiniTile("Days Eq.", "${String.format(Locale.US, "%.2f", ov.equivalentDays)}d", Modifier.weight(1f))
+                }
+
                 ThemedCard(containerColor = tokens.surfaceVariant) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = tokens.primary)
@@ -139,6 +148,12 @@ fun WrappedOpeningSlide(report: WrappedReport) {
                         Text(note, style = MaterialTheme.typography.bodySmall, color = tokens.onSurface)
                     }
                 }
+
+                ov.legacyDisclosure?.let { note ->
+                    ThemedCard(containerColor = tokens.surfaceVariant) {
+                        Text(note, style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                    }
+                }
             }
         }
     }
@@ -149,6 +164,7 @@ fun WrappedTotalsAndEnduranceSlide(report: WrappedReport) {
     val tokens = LocalPersonalThemeTokens.current
     val ov = report.extended.overview
     val tc = report.extended.timeAndContext
+    val totalReplays = report.extended.behaviorAndModes.totalReplayCount
 
     ThemedCard(modifier = Modifier.fillMaxSize().testTag("wrapped_slide_totals")) {
         Column(
@@ -161,12 +177,22 @@ fun WrappedTotalsAndEnduranceSlide(report: WrappedReport) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatMiniTile("Attempts", "${ov.totalAttempts}", Modifier.weight(1f))
                 StatMiniTile("Qualified", "${ov.qualifiedPlays}", Modifier.weight(1f))
-                StatMiniTile("Finished", "${ov.completedPlays}", Modifier.weight(1f))
+                StatMiniTile("Completed", "${ov.completedPlays}", Modifier.weight(1f))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatMiniTile("Partial", "${ov.partialPlays}", Modifier.weight(1f))
                 StatMiniTile("Skips", "${ov.explicitSkips}", Modifier.weight(1f))
+                StatMiniTile("Replays", "$totalReplays", Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatMiniTile("Avg Comp", "${String.format(Locale.US, "%.0f", ov.avgCompletionPercent)}%", Modifier.weight(1f))
+                StatMiniTile("Total Min", "${ov.totalMinutes}", Modifier.weight(1f))
+                StatMiniTile("Eq. Days", "${String.format(Locale.US, "%.2f", ov.equivalentDays)}d", Modifier.weight(1f))
+            }
+            ov.legacyDisclosure?.let { note ->
+                ThemedCard(containerColor = tokens.surfaceVariant) {
+                    Text(note, style = MaterialTheme.typography.bodySmall, color = tokens.mutedText)
+                }
             }
 
             ThemedCard(containerColor = tokens.surfaceVariant) {
@@ -367,18 +393,34 @@ fun WrappedTopSongSpotlightSlide(
     }
 }
 
+private enum class TopSongsSortMode(val label: String) {
+    BY_TIME("By Time"),
+    TIME_SHARE("Time %"),
+    BY_PLAYS("By Plays"),
+    COMPLETED("Completed"),
+    SKIPPED("Most Skipped")
+}
+
 @Composable
 fun WrappedTopSongsRankingSlide(
     report: WrappedReport,
     onInspect: (WrappedDrilldownTarget) -> Unit
 ) {
     val tokens = LocalPersonalThemeTokens.current
-    var sortByPlays by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(TopSongsSortMode.BY_TIME) }
     var visibleLimit by remember { mutableIntStateOf(5) }
-    val sourceList = if (sortByPlays) report.extended.songsByPlays else report.extended.songsByTime
+    val sourceList = when (sortMode) {
+        TopSongsSortMode.BY_TIME, TopSongsSortMode.TIME_SHARE -> report.extended.songsByTime
+        TopSongsSortMode.BY_PLAYS -> report.extended.songsByPlays
+        TopSongsSortMode.COMPLETED -> report.extended.songsByCompleted
+        TopSongsSortMode.SKIPPED -> report.extended.songsBySkipped
+    }
     val displayed = sourceList.take(visibleLimit)
-    val maxTime = (displayed.firstOrNull()?.totalMs ?: 1L).coerceAtLeast(1L)
+    val maxTime = (displayed.maxOfOrNull { it.totalMs } ?: 1L).coerceAtLeast(1L)
+    val maxTimeShare = (displayed.maxOfOrNull { it.timeSharePercent } ?: 1.0).coerceAtLeast(0.01)
     val maxPlays = (displayed.maxOfOrNull { it.qualifiedPlays } ?: 1).coerceAtLeast(1)
+    val maxCompleted = (displayed.maxOfOrNull { it.completedPlays } ?: 1).coerceAtLeast(1)
+    val maxSkipped = (displayed.maxOfOrNull { it.explicitSkips } ?: 1).coerceAtLeast(1)
 
     ThemedCard(modifier = Modifier.fillMaxSize().testTag("wrapped_slide_top_songs")) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -391,22 +433,28 @@ fun WrappedTopSongsRankingSlide(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = !sortByPlays,
-                    onClick = { sortByPlays = false },
-                    label = { Text("By Time") }
-                )
-                FilterChip(
-                    selected = sortByPlays,
-                    onClick = { sortByPlays = true },
-                    label = { Text("By Plays") }
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+                TopSongsSortMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = sortMode == mode,
+                        onClick = { sortMode = mode },
+                        label = { Text(mode.label) },
+                        modifier = Modifier.testTag("wrapped_top_songs_sort_${mode.name.lowercase()}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Show:", style = MaterialTheme.typography.labelSmall, color = tokens.mutedText)
                 listOf(1, 5, 10, 25).filter { limit -> limit == 1 || sourceList.size >= limit || limit == 5 }.forEach { limit ->
                     FilterChip(
                         selected = visibleLimit == limit,
                         onClick = { visibleLimit = limit },
-                        label = { Text("$limit") }
+                        label = { Text("Top $limit") }
                     )
                 }
             }
@@ -425,11 +473,38 @@ fun WrappedTopSongsRankingSlide(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (displayed.isEmpty()) {
+                    ThemedCard(containerColor = tokens.surfaceVariant) {
+                        Text(
+                            text = if (sortMode == TopSongsSortMode.SKIPPED) {
+                                "No explicit track skips recorded in this period."
+                            } else {
+                                "No track sessions available for this ranking."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                }
                 displayed.forEach { song ->
-                    val frac = if (sortByPlays) {
-                        song.qualifiedPlays.toFloat() / maxPlays.toFloat()
-                    } else {
-                        song.totalMs.toFloat() / maxTime.toFloat()
+                    val frac = when (sortMode) {
+                        TopSongsSortMode.BY_TIME -> song.totalMs.toFloat() / maxTime.toFloat()
+                        TopSongsSortMode.TIME_SHARE -> (song.timeSharePercent / maxTimeShare).toFloat()
+                        TopSongsSortMode.BY_PLAYS -> song.qualifiedPlays.toFloat() / maxPlays.toFloat()
+                        TopSongsSortMode.COMPLETED -> song.completedPlays.toFloat() / maxCompleted.toFloat()
+                        TopSongsSortMode.SKIPPED -> song.explicitSkips.toFloat() / maxSkipped.toFloat()
+                    }
+                    val subtitle = when (sortMode) {
+                        TopSongsSortMode.BY_TIME ->
+                            "${song.artist} · ${FormatUtils.formatListeningTime(song.totalMs)} (${String.format(Locale.US, "%.1f", song.timeSharePercent)}%) · ${song.qualifiedPlays}x plays"
+                        TopSongsSortMode.TIME_SHARE ->
+                            "${song.artist} · ${String.format(Locale.US, "%.2f", song.timeSharePercent)}% total time (${FormatUtils.formatListeningTime(song.totalMs)}) · ${song.completedPlays} done"
+                        TopSongsSortMode.BY_PLAYS ->
+                            "${song.artist} · ${song.qualifiedPlays}x plays (${String.format(Locale.US, "%.1f", song.qualifiedPlaySharePercent)}%) · ${FormatUtils.formatListeningTime(song.totalMs)}"
+                        TopSongsSortMode.COMPLETED ->
+                            "${song.artist} · ${song.completedPlays} completed (${String.format(Locale.US, "%.0f", song.completionRatePercent)}%) · ${song.replays} replays"
+                        TopSongsSortMode.SKIPPED ->
+                            "${song.artist} · ${song.explicitSkips} skips (${String.format(Locale.US, "%.0f", song.skipRatePercent)}%) · ${song.attempts} attempts"
                     }
                     Row(
                         modifier = Modifier
@@ -451,11 +526,7 @@ fun WrappedTopSongsRankingSlide(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                if (sortByPlays) {
-                                    "${song.artist} · ${song.qualifiedPlays}x (${String.format(Locale.US, "%.1f", song.qualifiedPlaySharePercent)}% plays) · ${FormatUtils.formatListeningTime(song.totalMs)}"
-                                } else {
-                                    "${song.artist} · ${FormatUtils.formatListeningTime(song.totalMs)} (${String.format(Locale.US, "%.1f", song.timeSharePercent)}%) · ${song.qualifiedPlays}x"
-                                },
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.mutedText,
                                 maxLines = 1,

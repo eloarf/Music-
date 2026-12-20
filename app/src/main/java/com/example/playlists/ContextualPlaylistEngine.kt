@@ -111,23 +111,71 @@ object ContextualPlaylistEngine {
 
         val suggestions = mutableListOf<ContextualPlaylistSuggestion>()
 
-        // 1. Time-of-Day Habit Mix (or Window Favorites fallback when fresh library)
+        // 1. Time-of-Day Habit Mix (supplemented with local tracks sharing top #tags)
         val windowHabitTracks = playsBySongInWindow.entries
             .sortedByDescending { it.value }
             .mapNotNull { songsById[it.key] }
-            .take(25)
+            .take(20)
 
-        if (windowHabitTracks.size >= 3) {
+        if (windowHabitTracks.isNotEmpty()) {
             val totalWindowPlays = playsBySongInWindow.values.sum()
-            suggestions += ContextualPlaylistSuggestion(
-                id = "ctx_${window.id}_habit",
-                title = "${window.titlePrefix} Rotation",
-                subtitle = "${windowHabitTracks.size} tracks · $totalWindowPlays plays in this window",
-                reason = "Curated from songs you play most often during ${window.label.lowercase()}",
-                windowLabel = window.label,
-                songs = windowHabitTracks
-            )
-        } else {
+            val topHabitTag = windowHabitTracks
+                .flatMap { it.tags }
+                .map { it.name.trim() }
+                .filter { it.isNotBlank() }
+                .groupingBy { it.lowercase() }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+            val habitIds = windowHabitTracks.map { it.id }.toSet()
+            val tagSupplements = if (topHabitTag != null) {
+                available
+                    .filter { song ->
+                        song.id !in habitIds &&
+                            song.tags.any { it.name.trim().equals(topHabitTag, ignoreCase = true) }
+                    }
+                    .sortedWith(
+                        compareByDescending<Song> { it.rating }
+                            .thenByDescending { it.isFavorite }
+                            .thenBy { lastPlayedBySong[it.id] ?: 0L }
+                    )
+                    .take((25 - windowHabitTracks.size).coerceAtLeast(0))
+            } else {
+                emptyList()
+            }
+            val combinedWindowMix = (windowHabitTracks + tagSupplements).distinctBy { it.id }
+
+            if (combinedWindowMix.size >= 2 || windowHabitTracks.size >= 2) {
+                val windowPhrase = window.titlePrefix.lowercase()
+                val reason = buildString {
+                    append("Suggested because you often play these in the $windowPhrase ($totalWindowPlays play")
+                    if (totalWindowPlays != 1) append("s")
+                    append(")")
+                    if (topHabitTag != null && tagSupplements.isNotEmpty()) {
+                        append(" and ${tagSupplements.size} more share your #$topHabitTag tag")
+                    } else if (topHabitTag != null) {
+                        append(", anchored by your #$topHabitTag tag")
+                    }
+                    append(".")
+                }
+                val subtitle = if (tagSupplements.isNotEmpty()) {
+                    "${combinedWindowMix.size} tracks · ${windowHabitTracks.size} habit + ${tagSupplements.size} #$topHabitTag"
+                } else {
+                    "${combinedWindowMix.size} tracks · $totalWindowPlays plays in this window"
+                }
+                suggestions += ContextualPlaylistSuggestion(
+                    id = "ctx_${window.id}_habit",
+                    title = "${window.titlePrefix} Rotation",
+                    subtitle = subtitle,
+                    reason = reason,
+                    windowLabel = window.label,
+                    songs = combinedWindowMix,
+                    ruleHint = topHabitTag?.let { SmartPlaylistRuleSet(includeTags = listOf(it)) }
+                )
+            }
+        }
+
+        if (suggestions.none { it.id == "ctx_${window.id}_habit" }) {
             val ratedGems = available
                 .filter { it.isFavorite || it.rating >= 7 }
                 .sortedWith(compareByDescending<Song> { it.rating }.thenByDescending { it.isFavorite })
@@ -138,9 +186,9 @@ object ContextualPlaylistEngine {
                 title = "${window.titlePrefix} Starter Mix",
                 subtitle = "${fallbackPool.size} tracks ready offline",
                 reason = if (ratedGems.size >= 3) {
-                    "Guided by your top-rated (7–10/10) & favorite tracks for ${window.titlePrefix.lowercase()}"
+                    "Guided by your top-rated (7–10/10) & favorite tracks for ${window.titlePrefix.lowercase()}."
                 } else {
-                    "Ready-to-play mix from your local library while we learn your ${window.titlePrefix.lowercase()} habits"
+                    "Ready-to-play mix from your local library while we learn your ${window.titlePrefix.lowercase()} habits."
                 },
                 windowLabel = window.label,
                 songs = fallbackPool,
@@ -151,7 +199,7 @@ object ContextualPlaylistEngine {
             )
         }
 
-        // 2. Dominant Window Genre/Mood Match
+        // 2. Dominant Window Genre/Tag Match
         val topWindowGenre = windowHabitTracks
             .flatMap { it.genres }
             .groupingBy { it.name.trim() }
@@ -177,11 +225,17 @@ object ContextualPlaylistEngine {
                 )
                 .take(30)
             if (genreTracks.size >= 2) {
+                val windowGenrePlays = genreTracks.sumOf { playsBySongInWindow[it.id] ?: 0 }
+                val reasonText = if (windowGenrePlays > 0) {
+                    "Built around $topWindowGenre because you played it $windowGenrePlays times in the ${window.titlePrefix.lowercase()}."
+                } else {
+                    "Highlights your $topWindowGenre collection, ranked by rating and favorites."
+                }
                 suggestions += ContextualPlaylistSuggestion(
                     id = "ctx_${window.id}_genre_${topWindowGenre.lowercase()}",
                     title = "${window.titlePrefix} $topWindowGenre",
                     subtitle = "${genreTracks.size} tracks · $topWindowGenre focus",
-                    reason = "Matches your $topWindowGenre affinity right now",
+                    reason = reasonText,
                     windowLabel = window.label,
                     songs = genreTracks,
                     ruleHint = SmartPlaylistRuleSet(
@@ -207,6 +261,16 @@ object ContextualPlaylistEngine {
             .take(25)
 
         if (rediscoverTracks.size >= 2) {
+            val unplayedCount = rediscoverTracks.count { (qualifiedTotalBySong[it.id] ?: 0) == 0 }
+            val restedCount = rediscoverTracks.size - unplayedCount
+            val reasonText = when {
+                unplayedCount > 0 && restedCount > 0 ->
+                    "$unplayedCount unplayed tracks plus $restedCount songs rested for over 14 days."
+                unplayedCount > 0 ->
+                    "$unplayedCount local tracks waiting for their first full listen."
+                else ->
+                    "High-rated favorites you haven't played in over 14 days."
+            }
             suggestions += ContextualPlaylistSuggestion(
                 id = "ctx_${window.id}_rediscover",
                 title = if (window == TimeWindowContext.MORNING || window == TimeWindowContext.AFTERNOON) {
@@ -215,7 +279,7 @@ object ContextualPlaylistEngine {
                     "Nightly Rediscovery"
                 },
                 subtitle = "${rediscoverTracks.size} unplayed or rested (>14d) tracks",
-                reason = "Great tracks you haven't spun recently",
+                reason = reasonText,
                 windowLabel = window.label,
                 songs = rediscoverTracks,
                 ruleHint = SmartPlaylistRuleSet(
@@ -225,36 +289,76 @@ object ContextualPlaylistEngine {
             )
         }
 
-        // 4. Weekend vs Weekday Flow (or Deep Session Cuts)
-        val dayTracks = if (isWeekend) {
-            available
-                .filter { it.durationMs >= 210_000L || it.rating >= 8 || it.isFavorite }
-                .sortedWith(compareByDescending<Song> { it.rating }.thenByDescending { it.durationMs })
-                .take(24)
-        } else {
-            val usedIds = suggestions.firstOrNull()?.songs?.map { it.id }?.toSet().orEmpty()
-            available
-                .sortedWith(
-                    compareByDescending<Song> { (playsBySongInWindow[it.id] ?: 0) > 0 }
-                        .thenBy { it.id in usedIds }
-                        .thenByDescending { it.rating }
-                )
-                .take(24)
-        }
-        if (dayTracks.size >= 2) {
-            val dayLabel = if (isWeekend) "Weekend Extended Session" else "Weekday Momentum"
-            suggestions += ContextualPlaylistSuggestion(
-                id = "ctx_${window.id}_${if (isWeekend) "weekend" else "weekday"}",
-                title = dayLabel,
-                subtitle = "${dayTracks.size} tracks · ${if (isWeekend) "Weekend" else "Weekday"} pacing",
-                reason = if (isWeekend) {
-                    "Longer, top-rated & favorite album cuts suited for an unhurried weekend listen"
-                } else {
-                    "Balanced offline flow tailored for your weekday ${window.titlePrefix.lowercase()} schedule"
-                },
-                windowLabel = if (isWeekend) "Weekend" else "Weekday",
-                songs = dayTracks
+        // 4. Personal Favorites (or Weekend/Weekday Flow fallback)
+        val favoriteSongs = available
+            .filter { it.isFavorite || it.rating >= 8 }
+            .sortedWith(
+                compareByDescending<Song> { it.isFavorite }
+                    .thenByDescending { it.rating }
+                    .thenByDescending { qualifiedTotalBySong[it.id] ?: 0 }
             )
+            .take(25)
+
+        if (favoriteSongs.size >= 2) {
+            val favCount = favoriteSongs.count { it.isFavorite }
+            val topFavTag = favoriteSongs
+                .flatMap { it.tags }
+                .map { it.name.trim() }
+                .filter { it.isNotBlank() }
+                .groupingBy { it.lowercase() }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+            val reasonText = buildString {
+                append("Combines $favCount favorite")
+                if (favCount != 1) append("s")
+                append(" and 8–10/10 rated tracks")
+                if (topFavTag != null) append(" featuring your #$topFavTag tag")
+                append(".")
+            }
+            suggestions += ContextualPlaylistSuggestion(
+                id = "ctx_personal_favorites",
+                title = "Personal Favorites",
+                subtitle = "${favoriteSongs.size} cherished local tracks",
+                reason = reasonText,
+                windowLabel = "Favorites",
+                songs = favoriteSongs,
+                ruleHint = SmartPlaylistRuleSet(favoritesOnly = true, minRating = 0)
+            )
+        }
+
+        // 5. Weekend vs Weekday Flow (fills up to 4 cards if fewer generated above)
+        if (suggestions.size < 4) {
+            val dayTracks = if (isWeekend) {
+                available
+                    .filter { it.durationMs >= 210_000L || it.rating >= 8 || it.isFavorite }
+                    .sortedWith(compareByDescending<Song> { it.rating }.thenByDescending { it.durationMs })
+                    .take(24)
+            } else {
+                val usedIds = suggestions.firstOrNull()?.songs?.map { it.id }?.toSet().orEmpty()
+                available
+                    .sortedWith(
+                        compareByDescending<Song> { (playsBySongInWindow[it.id] ?: 0) > 0 }
+                            .thenBy { it.id in usedIds }
+                            .thenByDescending { it.rating }
+                    )
+                    .take(24)
+            }
+            if (dayTracks.size >= 2) {
+                val dayLabel = if (isWeekend) "Weekend Extended Session" else "Weekday Momentum"
+                suggestions += ContextualPlaylistSuggestion(
+                    id = "ctx_${window.id}_${if (isWeekend) "weekend" else "weekday"}",
+                    title = dayLabel,
+                    subtitle = "${dayTracks.size} tracks · ${if (isWeekend) "Weekend" else "Weekday"} pacing",
+                    reason = if (isWeekend) {
+                        "Longer, top-rated & favorite album cuts suited for an unhurried weekend listen."
+                    } else {
+                        "Balanced offline flow tailored for your weekday ${window.titlePrefix.lowercase()} schedule."
+                    },
+                    windowLabel = if (isWeekend) "Weekend" else "Weekday",
+                    songs = dayTracks
+                )
+            }
         }
 
         return suggestions.distinctBy { it.id }.take(4)

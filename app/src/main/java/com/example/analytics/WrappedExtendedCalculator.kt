@@ -87,7 +87,7 @@ internal object WrappedExtendedCalculator {
         val avgCompletionPct = computeAverageCompletionPercent(sessions, songsById)
 
         // Deep Song Stats (full list before slicing to top 25)
-        val (songsByTime, songsByPlays, unskippableGems) = WrappedEntityAnalyticsCalculator.computeDeepSongs(
+        val songRankings = WrappedEntityAnalyticsCalculator.computeDeepSongRankings(
             sessions = sessions,
             totalMsAll = totalMs,
             totalQualifiedPlaysAll = qualifiedPlays,
@@ -96,6 +96,9 @@ internal object WrappedExtendedCalculator {
             songsById = songsById,
             timeZone = timeZone
         )
+        val songsByTime = songRankings.byTime
+        val songsByPlays = songRankings.byPlays
+        val unskippableGems = songRankings.unskippableGems
 
         // Artist Universe
         val artistResult = WrappedEntityAnalyticsCalculator.computeArtistUniverse(
@@ -167,12 +170,25 @@ internal object WrappedExtendedCalculator {
         }.toSet().size
 
         val totalSecondsAll = totalMs / 1000L
+        val totalMinutesAll = totalMs / 60_000L
+        val hoursTotal = totalSecondsAll / 3600L
+        val daysTotal = hoursTotal / 24L
+        val hoursAfterDays = hoursTotal % 24L
         val v9Count = sessions.count { it.trackingSchemaVersion >= ListeningSessionEntity.TRACKING_VERSION_V9 }
+        val legacyCount = (totalAttempts - v9Count).coerceAtLeast(0)
+        val legacyDisclosure = if (legacyCount > 0) {
+            "$legacyCount of $totalAttempts earlier session(s) predate v9 mode telemetry; durations & completion stay exact while mode/seek stats summarize the $v9Count v9 session(s)."
+        } else {
+            null
+        }
 
         val overview = WrappedOverviewTotals(
             totalListenedMs = totalMs,
+            totalMinutes = totalMinutesAll,
             equivalentDays = totalMs.toDouble() / 86_400_000.0,
-            hoursPart = totalSecondsAll / 3600L,
+            daysPart = daysTotal,
+            hoursAfterDaysPart = hoursAfterDays,
+            hoursPart = hoursTotal,
             minutesPart = (totalSecondsAll % 3600L) / 60L,
             secondsPart = totalSecondsAll % 60L,
             totalAttempts = totalAttempts,
@@ -199,6 +215,7 @@ internal object WrappedExtendedCalculator {
             longestBreakEndDayKey = breakEnd,
             v9TrackedSessionsCount = v9Count,
             totalSessionsCount = totalAttempts,
+            legacyDisclosure = legacyDisclosure,
             isPartialPeriod = isPartialPeriod,
             partialPeriodDisclosure = partialDisclosure
         )
@@ -266,6 +283,8 @@ internal object WrappedExtendedCalculator {
             overview = overview,
             songsByTime = songsByTime.take(25),
             songsByPlays = songsByPlays.take(25),
+            songsByCompleted = songRankings.byCompleted.take(25),
+            songsBySkipped = songRankings.bySkipped.take(25),
             artistUniverse = artistUniverse,
             topAlbums = albumsByTime.take(15),
             albumsByPlays = albumsByPlays.take(15),

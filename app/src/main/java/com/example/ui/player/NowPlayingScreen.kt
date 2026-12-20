@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,9 +35,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ClearAll
@@ -48,8 +55,6 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -65,6 +70,7 @@ import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -124,6 +130,7 @@ import com.example.themes.PlaybackControlStyle
 import com.example.ui.components.AddGenresDialog
 import com.example.ui.components.AddSongsToQueueDialog
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.CompactRatingControl
 import com.example.ui.components.DragReorderHandle
 import com.example.ui.components.PlaylistPickerDialog
 import com.example.ui.components.SmartShuffleModeChip
@@ -179,7 +186,12 @@ fun NowPlayingScreen(
     onAppendSavedQueue: (SavedQueueEntity) -> Unit = {},
     onDeleteSavedQueue: (Long) -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
-    onSetSmartShuffleMode: (SmartShuffleMode) -> Unit = {}
+    onSetSmartShuffleMode: (SmartShuffleMode) -> Unit = {},
+    onOpenGenre: (Long) -> Unit = {},
+    onOpenTag: (String) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
+    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
+    onUndoClearQueue: () -> Unit = {}
 ) {
     val baseTokens = LocalPersonalThemeTokens.current
     val context = LocalContext.current
@@ -470,13 +482,54 @@ fun NowPlayingScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "${song.artist} · ${song.album}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val primaryArtistLink = remember(song.id, song.artist, song.artistCredits) {
+                        song.artistCredits.firstOrNull { it.name.isNotBlank() }?.name
+                            ?: song.artist.trim()
+                    }
+                    val albumArtistKey = remember(song.id, song.albumArtist, primaryArtistLink) {
+                        song.albumArtist.ifBlank { primaryArtistLink }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = song.artist.ifBlank { "Unknown Artist" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (primaryArtistLink.isNotBlank()) tokens.primary else tokens.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(tokens.pillShape)
+                                .clickable(enabled = primaryArtistLink.isNotBlank()) {
+                                    onOpenArtist(primaryArtistLink)
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                .testTag("now_playing_artist_link")
+                        )
+                        if (song.album.isNotBlank()) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.mutedText,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                            Text(
+                                text = song.album,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(tokens.pillShape)
+                                    .clickable {
+                                        onOpenAlbum(song.album, albumArtistKey)
+                                    }
+                                    .padding(horizontal = 2.dp, vertical = 4.dp)
+                                    .testTag("now_playing_album_link")
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = { onToggleFavorite(song.id) },
@@ -508,129 +561,100 @@ fun NowPlayingScreen(
                 }
             }
 
-            // 10-Point Rating Bar
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (song.rating > 0) Icons.Default.Star else Icons.Default.StarBorder,
-                            contentDescription = null,
-                            tint = if (song.rating > 0) tokens.accent else tokens.mutedText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (song.rating > 0) "Rated ${song.rating}/10" else "Rate track (1–10)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (song.rating > 0) tokens.accent else tokens.mutedText
-                        )
-                    }
-                    if (song.rating > 0) {
-                        TextButton(
-                            onClick = { onSetRating(song.id, 0) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("Clear", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    (1..10).forEach { score ->
-                        val active = score <= song.rating
-                        val isExact = score == song.rating
-                        Surface(
-                            shape = tokens.pillShape,
-                            color = when {
-                                isExact -> tokens.accent
-                                active -> tokens.accent.copy(alpha = 0.72f)
-                                else -> tokens.surfaceVariant.copy(alpha = 0.75f)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(tokens.pillShape)
-                                .clickable {
-                                    val next = if (song.rating == score) 0 else score
-                                    onSetRating(song.id, next)
-                                }
-                                .testTag("now_playing_rating_$score")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "$score",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) tokens.onPrimary else tokens.mutedText
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // Compact 10-Point Rating Control
+            CompactRatingControl(
+                rating = song.rating,
+                onSetRating = { next -> onSetRating(song.id, next) },
+                testTagPrefix = "now_playing_rating",
+                songResetKey = song.id,
+                labelWhenExpanded = "Rate track (1–10)"
+            )
 
             Spacer(modifier = Modifier.height(6.dp))
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 song.genres.forEach { genre ->
+                    val gColor = Color(genre.colorHex.toInt())
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 32.dp)
                             .clip(tokens.pillShape)
-                            .border(1.dp, Color(genre.colorHex.toInt()).copy(alpha = 0.7f), tokens.pillShape)
-                            .clickable { onRemoveSongGenre(song.id, genre.id) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .background(gColor.copy(alpha = 0.10f))
+                            .border(1.dp, gColor.copy(alpha = 0.65f), tokens.pillShape)
+                            .clickable { onOpenGenre(genre.id) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("now_playing_genre_chip_${genre.id}"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(genre.name, style = MaterialTheme.typography.labelSmall)
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(genre.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.width(3.dp))
                         Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Remove ${genre.name}",
-                            modifier = Modifier.size(12.dp),
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open ${genre.name} genre",
+                            modifier = Modifier.size(14.dp),
+                            tint = tokens.mutedText
+                        )
+                    }
+                }
+                song.tags.forEach { tag ->
+                    val tColor = Color(tag.colorHex.toInt())
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clip(tokens.pillShape)
+                            .background(tColor.copy(alpha = 0.22f))
+                            .clickable { onOpenTag(tag.name) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("now_playing_tag_chip_${tag.name}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("#${tag.name}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open #${tag.name} tag",
+                            modifier = Modifier.size(14.dp),
                             tint = tokens.mutedText
                         )
                     }
                 }
                 Row(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = 32.dp)
                         .clip(tokens.pillShape)
                         .background(tokens.surfaceVariant)
                         .clickable { showGenreDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("now_playing_add_genre_chip"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(12.dp), tint = tokens.primary)
-                    Spacer(modifier = Modifier.width(3.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp), tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        if (song.genres.isEmpty()) "Add Genres" else "Edit",
+                        if (song.genres.isEmpty()) "Add Genres" else "Edit Genres",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.primary
                     )
                 }
-                song.tags.forEach { tag ->
-                    Box(
-                        modifier = Modifier
-                            .clip(tokens.pillShape)
-                            .background(Color(tag.colorHex.toInt()).copy(alpha = 0.2f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text("#${tag.name}", style = MaterialTheme.typography.labelSmall)
-                    }
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 32.dp)
+                        .clip(tokens.pillShape)
+                        .background(tokens.surfaceVariant)
+                        .clickable { showTagDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("now_playing_edit_tag_chip"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Tag, contentDescription = null, modifier = Modifier.size(13.dp), tint = tokens.primary)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        if (song.tags.isEmpty()) "Add Tags" else "Edit Tags",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.primary
+                    )
                 }
             }
 
@@ -873,50 +897,88 @@ fun NowPlayingScreen(
                 playbackState.queue.getOrNull(origIdx)?.let { origIdx to it }
             }
         }
-        val remainingDurationMs = remember(displayedQueueEntries, playbackState.currentIndex) {
-            val pos = displayedQueueEntries.indexOfFirst { it.first == playbackState.currentIndex }
+        val curDisplayPos = remember(displayedQueueEntries, playbackState.currentIndex) {
+            displayedQueueEntries.indexOfFirst { it.first == playbackState.currentIndex }
                 .coerceAtLeast(0)
-            displayedQueueEntries.drop(pos).sumOf { it.second.durationMs }
         }
+        val remainingDurationMs = remember(displayedQueueEntries, curDisplayPos) {
+            displayedQueueEntries.drop(curDisplayPos).sumOf { it.second.durationMs.coerceAtLeast(0L) }
+        }
+        val canClearQueue = playbackState.queue.size > 1
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             containerColor = tokens.surface,
             contentColor = tokens.onSurface
         ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Row(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 20.dp)
+                    .testTag("queue_bottom_sheet")
+            ) {
+                // Clean two-tier queue header: Title & counts on top, comfortable scrollable actions below
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (playbackState.shuffleEnabled) {
-                                "Playback Queue · ${playbackState.smartShuffleMode.label} (${playbackState.queue.size})"
-                            } else {
-                                "Playback Queue (${playbackState.queue.size})"
-                            },
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "${playbackState.playbackSource} · ${FormatUtils.formatDuration(remainingDurationMs)} remaining",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Playback Queue",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = buildString {
+                                    append("${playbackState.queue.size} track(s)")
+                                    append(" · ${FormatUtils.formatDuration(remainingDurationMs)} left")
+                                    if (playbackState.shuffleEnabled) {
+                                        append(" · ${playbackState.smartShuffleMode.label}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = tokens.pillShape,
+                            color = tokens.surfaceVariant
+                        ) {
+                            Text(
+                                text = playbackState.playbackSource,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedButton(
                             onClick = { showSmartShuffleSheet = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = tokens.pillShape,
-                            modifier = Modifier.testTag("queue_smart_shuffle_mode_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("queue_smart_shuffle_mode_btn")
                         ) {
                             Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(playbackState.smartShuffleMode.label.substringBefore(' '))
                         }
                         if (playbackState.queue.isNotEmpty()) {
@@ -925,37 +987,158 @@ fun NowPlayingScreen(
                                     saveQueueNameInput = ""
                                     showSaveQueueDialog = true
                                 },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = tokens.pillShape,
-                                modifier = Modifier.testTag("queue_save_btn")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_save_btn")
                             ) {
                                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text("Save")
                             }
                         }
                         if (allAvailableSongs.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = { showAddToQueueDialog = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = tokens.pillShape,
-                                modifier = Modifier.testTag("queue_add_songs_btn")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_add_songs_btn")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text("Add")
                             }
                         }
-                        val curDisplayPos = displayedQueueEntries.indexOfFirst { it.first == playbackState.currentIndex }
-                        val hasUpcoming = curDisplayPos in 0 until displayedQueueEntries.lastIndex
-                        if (hasUpcoming) {
+                        OutlinedButton(
+                            onClick = onClearUpcomingQueue,
+                            enabled = canClearQueue,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = tokens.pillShape,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("queue_clear_upcoming_btn")
+                        ) {
+                            Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear Queue")
+                        }
+                    }
+                }
+
+                if (playbackState.canUndoClearQueue) {
+                    Surface(
+                        shape = tokens.cardShape,
+                        color = tokens.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("queue_undo_clear_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Cleared ${playbackState.clearedQueueTrackCount} track(s) · keeping current song",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
                             TextButton(
-                                onClick = onClearUpcomingQueue,
-                                modifier = Modifier.testTag("queue_clear_upcoming_btn")
+                                onClick = onUndoClearQueue,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_undo_clear_btn")
                             ) {
-                                Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Clear")
+                                Text("Undo")
+                            }
+                        }
+                    }
+                }
+
+                // Highlighted Now Playing Anchor Card
+                playbackState.currentSong?.let { activeTrack ->
+                    Surface(
+                        shape = tokens.cardShape,
+                        color = tokens.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("queue_now_playing_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(
+                                artworkPath = activeTrack.artworkPath,
+                                title = activeTrack.title,
+                                size = 46.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = null,
+                                        tint = tokens.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (playbackState.isPlaying) {
+                                            "NOW PLAYING · #${curDisplayPos + 1} OF ${displayedQueueEntries.size.coerceAtLeast(1)}"
+                                        } else {
+                                            "PAUSED · #${curDisplayPos + 1} OF ${displayedQueueEntries.size.coerceAtLeast(1)}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.primary
+                                    )
+                                }
+                                Text(
+                                    text = activeTrack.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${activeTrack.artist} · ${FormatUtils.formatDuration(activeTrack.durationMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onTogglePlayPause,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("queue_now_playing_toggle_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                    tint = tokens.primary
+                                )
                             }
                         }
                     }
@@ -965,6 +1148,7 @@ fun NowPlayingScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
                         .clickable { showSavedQueuesSection = !showSavedQueuesSection }
                         .padding(horizontal = 20.dp, vertical = 6.dp)
                         .testTag("queue_saved_toggle_row"),
@@ -1053,80 +1237,156 @@ fun NowPlayingScreen(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(bottom = 4.dp))
-                LazyColumn(
-                    state = queueListState,
-                    modifier = Modifier.height(340.dp)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                val upcomingAfterCurrent = (displayedQueueEntries.size - 1 - curDisplayPos).coerceAtLeast(0)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(
-                        items = displayedQueueEntries,
-                        key = { _, (origIdx, qSong) -> "${origIdx}_${qSong.id}" },
-                        contentType = { _, _ -> "queue_song" }
-                    ) { displayPos, (origIdx, qSong) ->
-                        val active = origIdx == playbackState.currentIndex
-                        val itemKey = "${origIdx}_${qSong.id}"
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (!playbackState.shuffleEnabled) {
-                                        Modifier.reorderableItemModifier(reorderState, itemKey)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .background(if (active) tokens.primary.copy(alpha = 0.14f) else tokens.surface)
-                                .clickable { onJumpToQueueIndex(origIdx) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = if (playbackState.shuffleEnabled) {
+                            "Shuffled Queue · $upcomingAfterCurrent up next"
+                        } else {
+                            "Queue Order · $upcomingAfterCurrent up next"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.mutedText
+                    )
+                    if (!playbackState.shuffleEnabled && displayedQueueEntries.size > 1) {
+                        Text(
+                            text = "Hold ≡ to reorder",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedText
+                        )
+                    }
+                }
+
+                if (displayedQueueEntries.size <= 1) {
+                    Surface(
+                        shape = tokens.cardShape,
+                        color = tokens.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("queue_only_current_empty_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (!playbackState.shuffleEnabled) {
-                                DragReorderHandle(
-                                    state = reorderState,
-                                    itemKey = itemKey,
-                                    index = origIdx,
-                                    itemCount = playbackState.queue.size,
-                                    onMove = onMoveQueueItem,
-                                    contentDescription = "Drag to reorder ${qSong.title}",
-                                    testTag = "queue_drag_handle_$origIdx"
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Shuffle,
-                                    contentDescription = null,
-                                    tint = if (active) tokens.primary else tokens.mutedText,
-                                    modifier = Modifier
-                                        .padding(horizontal = 8.dp)
-                                        .size(16.dp)
-                                )
-                            }
                             Text(
-                                text = "${displayPos + 1}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) tokens.primary else tokens.mutedText,
-                                modifier = Modifier.width(24.dp)
+                                text = "No other tracks in queue",
+                                style = MaterialTheme.typography.titleSmall
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    qSong.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (active) tokens.primary else tokens.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "${qSong.artist} · ${FormatUtils.formatDuration(qSong.durationMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemoveFromQueue(origIdx) },
-                                modifier = Modifier.testTag("queue_remove_$origIdx")
+                            Text(
+                                text = "The active song will finish uninterrupted. Use + Add or swipe tracks in Library to queue more.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedText
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = queueListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 330.dp)
+                    ) {
+                        itemsIndexed(
+                            items = displayedQueueEntries,
+                            key = { _, (origIdx, qSong) -> "${origIdx}_${qSong.id}" },
+                            contentType = { _, _ -> "queue_song" }
+                        ) { displayPos, (origIdx, qSong) ->
+                            val active = origIdx == playbackState.currentIndex
+                            val itemKey = "${origIdx}_${qSong.id}"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (!playbackState.shuffleEnabled) {
+                                            Modifier.reorderableItemModifier(reorderState, itemKey)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .background(if (active) tokens.primary.copy(alpha = 0.12f) else tokens.surface)
+                                    .clickable { onJumpToQueueIndex(origIdx) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Remove from queue")
+                                if (!playbackState.shuffleEnabled) {
+                                    DragReorderHandle(
+                                        state = reorderState,
+                                        itemKey = itemKey,
+                                        index = origIdx,
+                                        itemCount = playbackState.queue.size,
+                                        onMove = onMoveQueueItem,
+                                        contentDescription = "Drag to reorder ${qSong.title}",
+                                        testTag = "queue_drag_handle_$origIdx"
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Shuffle,
+                                        contentDescription = null,
+                                        tint = if (active) tokens.primary else tokens.mutedText,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp)
+                                            .size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${displayPos + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) tokens.primary else tokens.mutedText,
+                                    modifier = Modifier.width(24.dp)
+                                )
+                                ArtworkImage(
+                                    artworkPath = qSong.artworkPath,
+                                    title = qSong.title,
+                                    size = 38.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = qSong.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) tokens.primary else tokens.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${qSong.artist} · ${FormatUtils.formatDuration(qSong.durationMs)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!active) {
+                                    IconButton(
+                                        onClick = { onRemoveFromQueue(origIdx) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("queue_remove_$origIdx")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove ${qSong.title} from queue",
+                                            tint = tokens.mutedText
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = "Currently active track",
+                                        tint = tokens.primary,
+                                        modifier = Modifier.padding(horizontal = 12.dp).size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }

@@ -1,6 +1,11 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -23,11 +28,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,11 +46,15 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.unit.IntOffset
@@ -56,6 +68,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -391,11 +404,36 @@ fun SongRowItem(
                     style = tokens.numericTextStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                     color = tokens.mutedText
                 )
-                Text(
-                    text = song.audioFormat,
-                    style = tokens.metadataTextStyle,
-                    color = tokens.accent
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (song.rating > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.testTag("song_rating_badge_${song.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Rated ${song.rating} out of 10",
+                                tint = tokens.accent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "${song.rating}/10",
+                                style = tokens.metadataTextStyle,
+                                color = tokens.accent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = song.audioFormat,
+                        style = tokens.metadataTextStyle,
+                        color = tokens.accent
+                    )
+                }
             }
             if (!selectionMode) {
                 IconButton(
@@ -775,3 +813,165 @@ fun EmptyStateCard(
         }
     }
 }
+
+@Composable
+fun CompactRatingControl(
+    rating: Int,
+    onSetRating: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String = "compact_rating",
+    songResetKey: Any? = null,
+    labelWhenExpanded: String = "Rate 1–10"
+) {
+    val tokens = LocalPersonalThemeTokens.current
+    var expanded by remember(songResetKey) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTagPrefix),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(tokens.pillShape)
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 4.dp)
+                    .testTag("${testTagPrefix}_toggle"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Surface(
+                    shape = tokens.pillShape,
+                    color = if (rating > 0) {
+                        tokens.accent.copy(alpha = 0.14f)
+                    } else {
+                        tokens.surfaceVariant.copy(alpha = 0.72f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (rating > 0) {
+                            tokens.accent.copy(alpha = 0.45f)
+                        } else {
+                            tokens.cardBorderColor.copy(alpha = 0.45f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (rating > 0) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (rating > 0) "Current rating $rating out of 10" else "Rate track",
+                            tint = if (rating > 0) tokens.accent else tokens.mutedText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (rating > 0) "$rating/10" else "Rate",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (rating > 0) tokens.accent else tokens.onSurface
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse rating selector" else "Expand rating selector",
+                            tint = tokens.mutedText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            if (expanded) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (rating > 0) {
+                        TextButton(
+                            onClick = {
+                                onSetRating(0)
+                                expanded = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("${testTagPrefix}_clear")
+                        ) {
+                            Text("Clear", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(
+                        onClick = { expanded = false },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Done", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = if (rating > 0) "Update score ($rating/10)" else labelWhenExpanded,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.mutedText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    (1..10).forEach { score ->
+                        val active = score <= rating
+                        val isExact = score == rating
+                        Surface(
+                            shape = tokens.pillShape,
+                            color = when {
+                                isExact -> tokens.accent
+                                active -> tokens.accent.copy(alpha = 0.72f)
+                                else -> tokens.surfaceVariant.copy(alpha = 0.8f)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(tokens.pillShape)
+                                .clickable {
+                                    val next = if (rating == score) 0 else score
+                                    onSetRating(next)
+                                    expanded = false
+                                }
+                                .testTag("${testTagPrefix}_$score")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$score",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isExact) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) tokens.onPrimary else tokens.mutedText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

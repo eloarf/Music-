@@ -76,7 +76,9 @@ data class PlaybackUiState(
     val sleepTimerRemainingMs: Long? = null,
     val playbackSource: String = "LIBRARY",
     val sourceContext: PlaybackSourceContext = PlaybackSourceContext(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val canUndoClearQueue: Boolean = false,
+    val clearedQueueTrackCount: Int = 0
 )
 
 class PlaybackController(
@@ -123,6 +125,39 @@ class PlaybackController(
             val endExclusive = items.size
             items.subList(startRemove, endExclusive).clear()
             return startRemove until endExclusive
+        }
+
+        data class QueueClearPartition<T>(
+            val beforeEntries: List<T>,
+            val keptEntry: T,
+            val afterEntries: List<T>,
+            val removeAfterRange: IntRange?,
+            val removeBeforeRange: IntRange?
+        ) {
+            val totalRemovedCount: Int get() = beforeEntries.size + afterEntries.size
+        }
+
+        fun <T> planClearKeepingCurrent(
+            items: List<T>,
+            currentIndex: Int
+        ): QueueClearPartition<T>? {
+            if (items.size <= 1 || currentIndex !in items.indices) return null
+            val before = if (currentIndex > 0) items.subList(0, currentIndex).toList() else emptyList()
+            val kept = items[currentIndex]
+            val after = if (currentIndex + 1 < items.size) {
+                items.subList(currentIndex + 1, items.size).toList()
+            } else {
+                emptyList()
+            }
+            val afterRange = if (after.isNotEmpty()) (currentIndex + 1 until items.size) else null
+            val beforeRange = if (before.isNotEmpty()) (0 until currentIndex) else null
+            return QueueClearPartition(
+                beforeEntries = before,
+                keptEntry = kept,
+                afterEntries = after,
+                removeAfterRange = afterRange,
+                removeBeforeRange = beforeRange
+            )
         }
 
         fun computeUpcomingIndicesDescending(
@@ -178,6 +213,21 @@ class PlaybackController(
     private var activeEntries: MutableList<QueueEntry> = mutableListOf()
     private var currentSourceContext: PlaybackSourceContext = PlaybackSourceContext()
     @Volatile private var suppressSettingsMirrorUntilElapsed: Long = 0L
+
+    private data class ClearQueueUndoSnapshot(
+        val beforeEntries: List<QueueEntry>,
+        val keptSongId: Long,
+        val afterEntries: List<QueueEntry>
+    )
+
+    private var clearQueueUndoSnapshot: ClearQueueUndoSnapshot? = null
+
+    private fun invalidateClearQueueUndo() {
+        clearQueueUndoSnapshot = null
+        if (_uiState.value.canUndoClearQueue || _uiState.value.clearedQueueTrackCount != 0) {
+            _uiState.update { it.copy(canUndoClearQueue = false, clearedQueueTrackCount = 0) }
+        }
+    }
     @Volatile private var cachedSessions: List<ListeningSessionEntity> = emptyList()
 
     init {
@@ -537,6 +587,7 @@ class PlaybackController(
     }
 
     fun setSmartShuffleMode(mode: SmartShuffleMode, applyToCurrentQueueIfShuffled: Boolean = true) {
+        invalidateClearQueueUndo()
         suppressSettingsMirrorUntilElapsed = SystemClock.elapsedRealtime() + 800L
         _uiState.update { it.copy(smartShuffleMode = mode) }
         sessionTracker.recordBehaviorEvent(
@@ -603,6 +654,7 @@ class PlaybackController(
             }
         }
 
+        invalidateClearQueueUndo()
         activeEntries = playable.map { QueueEntry(it, resolvedCtx) }.toMutableList()
         currentSourceContext = resolvedCtx
         val mediaItems = playable.map { MediaItemMapper.toMediaItem(it) }
@@ -705,6 +757,7 @@ class PlaybackController(
     fun playNextWithToken(song: Song): Int? {
         if (!song.isAvailable) return null
         val controller = mediaController ?: return null
+        invalidateClearQueueUndo()
         if (activeEntries.isEmpty()) {
             val queueCtx = PlaybackSourceContext("QUEUE", ListeningSessionEntity.SOURCE_QUEUE, null)
             playSongs(listOf(song), 0, queueCtx.displayLabel, queueCtx)
@@ -737,6 +790,7 @@ class PlaybackController(
     fun addToQueueWithToken(song: Song): Int? {
         if (!song.isAvailable) return null
         val controller = mediaController ?: return null
+        invalidateClearQueueUndo()
         if (activeEntries.isEmpty()) {
             val queueCtx = PlaybackSourceContext("QUEUE", ListeningSessionEntity.SOURCE_QUEUE, null)
             playSongs(listOf(song), 0, queueCtx.displayLabel, queueCtx)
@@ -763,6 +817,7 @@ class PlaybackController(
         val available = songs.filter { it.isAvailable }
         if (available.isEmpty()) return
         val controller = mediaController ?: return
+        invalidateClearQueueUndo()
         val queueCtx = PlaybackSourceContext("QUEUE", ListeningSessionEntity.SOURCE_QUEUE, null)
         if (activeEntries.isEmpty()) {
             playSongs(available, 0, queueCtx.displayLabel, queueCtx)
@@ -797,34 +852,74 @@ class PlaybackController(
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val controller = mediaController ?: return
         if (!QueueOperations.moveItem(activeEntries, fromIndex, toIndex)) return
+        invalidateClearQueueUndo()
         controller.moveMediaItem(fromIndex, toIndex)
         syncStateFromController(controller)
         persistResumeSnapshot()
     }
 
-    fun clearUpcomingQueue() {
-        val controller = mediaController ?: return
+    /**
+     * Clears every track from the queue except the currently playing (or paused active) song.
+     * Preserves current playback state, playback position, active listening session, saved queues,
+     * library items, and playlists, while keeping an instant Undo snapshot until the queue changes again.
+     */
+    fun clearQueueKeepingCurrent(): Boolean {
+        val controller = mediaController ?: return false
         val curIdx = controller.currentMediaItemIndex
-        if (controller.shuffleModeEnabled) {
-            val ordered = QueueOperations.computeOrderedQueueIndices(
-                timeline = controller.currentTimeline,
-                queueSize = activeEntries.size,
-                shuffleEnabled = true
-            )
-            val toRemoveDesc = QueueOperations.computeUpcomingIndicesDescending(ordered, curIdx)
-            if (toRemoveDesc.isEmpty()) return
-            toRemoveDesc.forEach { idx ->
-                if (idx in activeEntries.indices && idx < controller.mediaItemCount) {
-                    activeEntries.removeAt(idx)
-                    controller.removeMediaItem(idx)
-                }
-            }
-        } else {
-            val range = QueueOperations.clearUpcoming(activeEntries, curIdx) ?: return
+        val partition = QueueOperations.planClearKeepingCurrent(activeEntries, curIdx) ?: return false
+
+        clearQueueUndoSnapshot = ClearQueueUndoSnapshot(
+            beforeEntries = partition.beforeEntries,
+            keptSongId = partition.keptEntry.song.id,
+            afterEntries = partition.afterEntries
+        )
+
+        activeEntries = mutableListOf(partition.keptEntry)
+        partition.removeAfterRange?.let { range ->
             controller.removeMediaItems(range.first, range.last + 1)
         }
+        partition.removeBeforeRange?.let { range ->
+            controller.removeMediaItems(range.first, range.last + 1)
+        }
+
         syncStateFromController(controller)
+        _uiState.update {
+            it.copy(
+                canUndoClearQueue = true,
+                clearedQueueTrackCount = partition.totalRemovedCount
+            )
+        }
         persistResumeSnapshot()
+        return true
+    }
+
+    fun undoClearQueue(): Boolean {
+        val controller = mediaController ?: return false
+        val snapshot = clearQueueUndoSnapshot ?: return false
+        if (activeEntries.size != 1 || activeEntries.firstOrNull()?.song?.id != snapshot.keptSongId) {
+            invalidateClearQueueUndo()
+            return false
+        }
+        clearQueueUndoSnapshot = null
+
+        if (snapshot.beforeEntries.isNotEmpty()) {
+            activeEntries.addAll(0, snapshot.beforeEntries)
+            controller.addMediaItems(0, snapshot.beforeEntries.map { MediaItemMapper.toMediaItem(it.song) })
+        }
+        if (snapshot.afterEntries.isNotEmpty()) {
+            val appendIndex = activeEntries.size
+            activeEntries.addAll(snapshot.afterEntries)
+            controller.addMediaItems(appendIndex, snapshot.afterEntries.map { MediaItemMapper.toMediaItem(it.song) })
+        }
+
+        syncStateFromController(controller)
+        _uiState.update { it.copy(canUndoClearQueue = false, clearedQueueTrackCount = 0) }
+        persistResumeSnapshot()
+        return true
+    }
+
+    fun clearUpcomingQueue() {
+        clearQueueKeepingCurrent()
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -857,6 +952,7 @@ class PlaybackController(
     fun removeFromQueue(index: Int) {
         val controller = mediaController ?: return
         if (index !in activeEntries.indices) return
+        invalidateClearQueueUndo()
         if (activeEntries.size == 1) {
             stopPlayback()
             return
@@ -976,6 +1072,7 @@ class PlaybackController(
     }
 
     fun toggleShuffle() {
+        invalidateClearQueueUndo()
         suppressSettingsMirrorUntilElapsed = SystemClock.elapsedRealtime() + 800L
         val nextShuffle = !_uiState.value.shuffleEnabled
         val mode = _uiState.value.smartShuffleMode
@@ -1089,6 +1186,7 @@ class PlaybackController(
     }
 
     fun stopPlayback() {
+        invalidateClearQueueUndo()
         sleepTimerJob?.cancel()
         sessionTracker.onStopPlayback()
         mediaController?.volume = 1.0f

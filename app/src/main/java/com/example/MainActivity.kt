@@ -67,6 +67,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.backup.CatalogueExportFormat
+import com.example.backup.CatalogueTxtSortOrder
+import com.example.backup.MusicCatalogueExporter
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -109,6 +113,7 @@ import com.example.ui.library.DuplicatesScreen
 import com.example.ui.library.GenreDetailScreen
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.LibraryViewModel
+import com.example.ui.library.TagDetailScreen
 import com.example.ui.navigation.AlbumDetailRoute
 import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.ArtistManagerRoute
@@ -127,6 +132,7 @@ import com.example.ui.navigation.PlaylistsRoute
 import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.StatsRoute
+import com.example.ui.navigation.TagDetailRoute
 import com.example.ui.navigation.TagManagerRoute
 import com.example.ui.navigation.ThemeStudioRoute
 import com.example.ui.navigation.WrappedReportRoute
@@ -300,6 +306,50 @@ private fun PersonalMusicRoot(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) settingsViewModel.inspectBackupForRestore(uri)
+        }
+    )
+
+    var pendingCatalogueFormat by remember { mutableStateOf(CatalogueExportFormat.CSV) }
+    var pendingCatalogueSortOrder by remember { mutableStateOf(CatalogueTxtSortOrder.ARTIST) }
+    var pendingCatalogueFileName by remember { mutableStateOf("") }
+
+    val exportCatalogueCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(CatalogueExportFormat.CSV.mimeType),
+        onResult = { uri ->
+            if (uri != null) {
+                settingsViewModel.exportCatalogueToUri(
+                    uri = uri,
+                    format = CatalogueExportFormat.CSV,
+                    txtSortOrder = pendingCatalogueSortOrder,
+                    destinationLabel = pendingCatalogueFileName.ifBlank { "Saved CSV file" }
+                )
+            }
+        }
+    )
+    val exportCatalogueJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(CatalogueExportFormat.JSON.mimeType),
+        onResult = { uri ->
+            if (uri != null) {
+                settingsViewModel.exportCatalogueToUri(
+                    uri = uri,
+                    format = CatalogueExportFormat.JSON,
+                    txtSortOrder = pendingCatalogueSortOrder,
+                    destinationLabel = pendingCatalogueFileName.ifBlank { "Saved JSON file" }
+                )
+            }
+        }
+    )
+    val exportCatalogueTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(CatalogueExportFormat.TXT.mimeType),
+        onResult = { uri ->
+            if (uri != null) {
+                settingsViewModel.exportCatalogueToUri(
+                    uri = uri,
+                    format = CatalogueExportFormat.TXT,
+                    txtSortOrder = pendingCatalogueSortOrder,
+                    destinationLabel = pendingCatalogueFileName.ifBlank { "Saved TXT file" }
+                )
+            }
         }
     )
 
@@ -819,6 +869,26 @@ private fun PersonalMusicRoot(
                     )
                 }
 
+                composable<TagDetailRoute> { backStackEntry ->
+                    val route: TagDetailRoute = backStackEntry.toRoute()
+                    TagDetailScreen(
+                        tagName = route.tagName,
+                        viewModel = libraryViewModel,
+                        playbackState = playbackState,
+                        onBack = { navController.popBackStack() },
+                        onPlaySongs = { songs, idx, src ->
+                            appContainer.playbackController.playSongs(songs, idx, src)
+                        },
+                        onShuffleSongs = { songs, src ->
+                            appContainer.playbackController.playShuffled(songs, src)
+                        },
+                        onPlayNext = playNextWithUndo,
+                        onAddToQueue = addToQueueWithUndo,
+                        onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
+                        onOpenJournalForSong = { song -> quickJournalSong = song }
+                    )
+                }
+
                 composable<PlaylistsRoute> {
                     PlaylistsScreen(
                         viewModel = playlistsViewModel,
@@ -873,6 +943,7 @@ private fun PersonalMusicRoot(
                         onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) },
                         onOpenLyrics = { songId -> navController.navigate(LyricsRoute(songId)) },
                         onOpenJournalForSong = { song -> quickJournalSong = song },
+                        onSetSongRating = { songId, rating -> libraryViewModel.setSongRating(songId, rating) },
                         observeSongHistory = { songId -> libraryViewModel.observeSongHistory(songId) },
                         playlistNamesById = libraryState.playlistNamesById
                     )
@@ -923,6 +994,27 @@ private fun PersonalMusicRoot(
                         },
                         onImportBackup = {
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        },
+                        onExportCatalogue = { format, sortOrder ->
+                            pendingCatalogueFormat = format
+                            pendingCatalogueSortOrder = sortOrder
+                            val fileName = MusicCatalogueExporter.defaultFileName(format)
+                            pendingCatalogueFileName = fileName
+                            when (format) {
+                                CatalogueExportFormat.CSV -> exportCatalogueCsvLauncher.launch(fileName)
+                                CatalogueExportFormat.JSON -> exportCatalogueJsonLauncher.launch(fileName)
+                                CatalogueExportFormat.TXT -> exportCatalogueTxtLauncher.launch(fileName)
+                            }
+                        },
+                        onShareCatalogue = { format, sortOrder ->
+                            settingsViewModel.exportCatalogueForShare(format, sortOrder) { file, _ ->
+                                val launched = shareCatalogueFile(context, file, format)
+                                if (!launched) {
+                                    uiScope.launch {
+                                        snackbarHostState.showSnackbar("No app available to share this file.")
+                                    }
+                                }
+                            }
                         }
                     )
                 }
@@ -964,7 +1056,10 @@ private fun PersonalMusicRoot(
                 composable<TagManagerRoute> {
                     TagManagerScreen(
                         viewModel = settingsViewModel,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenTag = { tagName ->
+                            navController.navigate(TagDetailRoute(tagName)) { launchSingleTop = true }
+                        }
                     )
                 }
 
@@ -1026,11 +1121,26 @@ private fun PersonalMusicRoot(
                         onToggleFavorite = { songId -> libraryViewModel.toggleFavorite(songId) },
                         onSetRating = { songId, rating -> libraryViewModel.setSongRating(songId, rating) },
                         allAvailableSongs = libraryState.songs,
+                        onOpenGenre = { genreId ->
+                            navController.navigate(GenreDetailRoute(genreId)) { launchSingleTop = true }
+                        },
+                        onOpenTag = { tagName ->
+                            navController.navigate(TagDetailRoute(tagName)) { launchSingleTop = true }
+                        },
+                        onOpenArtist = { artistName ->
+                            navController.navigate(ArtistDetailRoute(artistName)) { launchSingleTop = true }
+                        },
+                        onOpenAlbum = { albumName, albumArtist ->
+                            navController.navigate(AlbumDetailRoute(albumName, albumArtist)) { launchSingleTop = true }
+                        },
                         onMoveQueueItem = { from, to ->
                             appContainer.playbackController.moveQueueItem(from, to)
                         },
                         onClearUpcomingQueue = {
-                            appContainer.playbackController.clearUpcomingQueue()
+                            appContainer.playbackController.clearQueueKeepingCurrent()
+                        },
+                        onUndoClearQueue = {
+                            appContainer.playbackController.undoClearQueue()
                         },
                         onAddSongsToQueue = { songsToAdd ->
                             appContainer.playbackController.addSongsToQueue(songsToAdd)
@@ -1175,6 +1285,7 @@ private fun PersonalMusicRoot(
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 libraryViewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
+            onSetRating = { rating -> libraryViewModel.setSongRating(freshSong.id, rating) },
             journalEntries = songJournalEntries,
             onWriteJournal = { quickJournalSong = freshSong },
             onDismiss = { homeDetailsSong = null }
@@ -1249,4 +1360,29 @@ private fun PersonalMusicRoot(
             }
         )
     }
+}
+
+private fun shareCatalogueFile(
+    context: android.content.Context,
+    file: java.io.File,
+    format: CatalogueExportFormat
+): Boolean {
+    return runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = format.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Personal Music Library Catalogue (${format.shortLabel})")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Share Music Catalogue").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+        true
+    }.getOrDefault(false)
 }

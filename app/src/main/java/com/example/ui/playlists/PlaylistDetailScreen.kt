@@ -101,6 +101,7 @@ fun PlaylistDetailScreen(
     onToggleFavorite: ((Long) -> Unit)? = null,
     onOpenLyrics: ((Long) -> Unit)? = null,
     onOpenJournalForSong: ((Song) -> Unit)? = null,
+    onSetSongRating: ((Long, Int) -> Unit)? = null,
     observeSongHistory: (Long) -> Flow<List<ListeningSessionEntity>> = { flowOf(emptyList()) },
     playlistNamesById: Map<Long, String> = emptyMap()
 ) {
@@ -465,6 +466,7 @@ fun PlaylistDetailScreen(
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 onSaveSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
+            onSetRating = onSetSongRating?.let { cb -> { rating -> cb(freshSong.id, rating) } },
             onDismiss = { detailsSong = null }
         )
     }

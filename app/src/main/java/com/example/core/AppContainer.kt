@@ -87,4 +87,10 @@ class AppContainer(context: Context) {
         database = database,
         settingsRepository = settingsRepository
     )
+
+    val catalogueExporter: com.example.backup.MusicCatalogueExporter =
+        com.example.backup.MusicCatalogueExporter(
+            context = context,
+            database = database
+        )
 }

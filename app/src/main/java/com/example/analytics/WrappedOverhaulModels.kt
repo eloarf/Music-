@@ -5,7 +5,10 @@ import androidx.compose.runtime.Immutable
 @Immutable
 data class WrappedOverviewTotals(
     val totalListenedMs: Long = 0L,
+    val totalMinutes: Long = 0L,
     val equivalentDays: Double = 0.0,
+    val daysPart: Long = 0L,
+    val hoursAfterDaysPart: Long = 0L,
     val hoursPart: Long = 0L,
     val minutesPart: Long = 0L,
     val secondsPart: Long = 0L,
@@ -33,6 +36,7 @@ data class WrappedOverviewTotals(
     val longestBreakEndDayKey: String? = null,
     val v9TrackedSessionsCount: Int = 0,
     val totalSessionsCount: Int = 0,
+    val legacyDisclosure: String? = null,
     val isPartialPeriod: Boolean = false,
     val partialPeriodDisclosure: String? = null
 )
@@ -549,6 +553,8 @@ data class WrappedExtendedReport(
     val overview: WrappedOverviewTotals = WrappedOverviewTotals(),
     val songsByTime: List<WrappedSongDeepStat> = emptyList(),
     val songsByPlays: List<WrappedSongDeepStat> = emptyList(),
+    val songsByCompleted: List<WrappedSongDeepStat> = emptyList(),
+    val songsBySkipped: List<WrappedSongDeepStat> = emptyList(),
     val artistUniverse: WrappedArtistUniverse = WrappedArtistUniverse(),
     val topAlbums: List<WrappedAlbumDeepStat> = emptyList(),
     val albumsByPlays: List<WrappedAlbumDeepStat> = emptyList(),

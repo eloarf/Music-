@@ -590,6 +590,7 @@ fun ArtistDetailScreen(
             song = freshSong,
             onEditGenres = { genreDialogSong = freshSong },
             onEditArtistCredits = { editArtistsSong = freshSong },
+            onSetRating = { rating -> viewModel.setSongRating(freshSong.id, rating) },
             onSaveMetadata = { title, artist, albumArtist, album, year ->
                 viewModel.updateSongMetadata(freshSong.id, title, artist, albumArtist, album, year)
             },
